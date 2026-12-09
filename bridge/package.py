@@ -32,6 +32,8 @@ if PUBLIC:
 GUIDE_DIR = ROOT / ("guide" if PUBLIC else "_Field Guide")
 NAMES = (HERE / "enemy-type-names.json") if PUBLIC else \
     (ROOT / "extracted_data" / "combat" / "enemy-type-names.json")
+GATES = (HERE / "enemy-gates.json") if PUBLIC else \
+    (ROOT / "extracted_data" / "scripts" / "enemy-gates.json")     # EnemyGates (11/29)
 NAME = "Outbreak Field Guide"
 DIST = HERE / "dist"
 
@@ -135,6 +137,8 @@ def find_guide() -> Path:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-zip", action="store_true")
+    ap.add_argument("--no-3d", action="store_true",
+                    help="leave out the 3D map builder (pack3d.py and the disc extractors), to measure what it adds")
     ap.add_argument("--with-tracker", action="store_true",
                     help="also bundle the Outbreak Tracker DLLs, for a PRIVATE build that "
                          "shadows our reader against them. Never publish this one: the "
@@ -158,6 +162,27 @@ def main() -> int:
     build = HERE / "build"
     for d in (build, DIST):
         shutil.rmtree(d, ignore_errors=True)
+    build.mkdir(parents=True)
+
+    # The 3D map (12/09, distribution plan task 5): the exe builds it from the player's own ISO. It carries the
+    # extractor code (_scripts/) and the decoded tables they read, trimmed (pack3d-tables.zip); no models, motions,
+    # textures or collision. A stamp of that code makes the pack rebuild after an update.
+    three_d = []
+    scripts = ROOT / "_scripts"
+    if not args.no_3d and scripts.is_dir():
+        sys.path.insert(0, str(HERE))
+        import pack3d
+        tz = build / "pack3d-tables.zip"
+        n = pack3d.write_tables_zip(tz)
+        st = build / "pack3d-stamp.txt"
+        st.write_text(pack3d.stamp(), encoding="utf-8")
+        three_d = ["--paths", str(scripts), "--hidden-import", "pack3d",
+                   *[x for m in pack3d.MODULES for x in ("--hidden-import", m)],
+                   "--add-data", f"{tz};.", "--add-data", f"{st};.",
+                   "--add-data", f"{HERE / 'pack3d-tables.txt'};."]
+        print(f"  3D map builder            {len(pack3d.MODULES)} modules, tables {n / 1e3:.0f} KB, stamp {st.read_text()}")
+    else:
+        print("  3D map builder            left out" + ("" if args.no_3d else " (no _scripts/ here)"))
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -171,7 +196,11 @@ def main() -> int:
         "--add-data", f"{guide}{ ';' }.",
         *binaries,
         "--add-data", f"{names};.",
+        *(["--add-data", f"{GATES};."] if GATES.is_file() else []),
         "--add-data", f"{HERE / 'attack-virus.json'}{ ';' }.",
+        *three_d,
+        # never Pillow (the extractors fall back to _scripts/minipil.py) nor Tk: megabytes the exe does not need
+        "--exclude-module", "PIL", "--exclude-module", "tkinter", "--exclude-module", "numpy",
         str(HERE / "bridge.py"),
     ]
     print("\n  running PyInstaller...\n")
@@ -195,6 +224,8 @@ def main() -> int:
         print(f"  zipped {zp}  ({zp.stat().st_size/1e6:.1f} MB)  <-- send this")
 
     shutil.rmtree(build, ignore_errors=True)
+    exe = out / f"{NAME}.exe"
+    print(f"  exe {exe.stat().st_size:,} bytes")
     return 0
 
 

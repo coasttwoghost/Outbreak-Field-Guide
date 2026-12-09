@@ -29,7 +29,8 @@ jobs:
 
       - name: Check the source
         run: |
-          python -m py_compile bridge/bridge.py bridge/game_reader.py bridge/package.py
+          python -m py_compile bridge/bridge.py bridge/game_reader.py bridge/package.py bridge/pack3d.py bridge/item_ledger.py
+          python -c "import sys; sys.path.insert(0, 'bridge'); import pack3d; print('3D builder', len(pack3d.tables()), 'tables, stamp', pack3d.stamp())"
           python bridge/test_game_reader.py --selftest
 
       - name: Build
@@ -49,9 +50,11 @@ jobs:
             } catch {}
           }
           $page = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9301/
+          $w = Invoke-RestMethod http://127.0.0.1:9301/wiremap/status.json
           Stop-Process -Id $p.Id -Force
           if (-not $ok -or $page.StatusCode -ne 200) { throw "the built exe did not serve the guide" }
-          "ok: reader native, guide $($s.guide)"
+          if (-not $w.state) { throw "the built exe has no 3D map builder" }
+          "ok: reader native, guide $($s.guide), 3D map $($w.state)"
 
       - uses: actions/upload-artifact@v4
         with:

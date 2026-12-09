@@ -49,6 +49,7 @@ import zlib
 from pathlib import Path
 
 import game_reader
+import item_ledger
 
 APP = "Outbreak Field Guide"
 MAKER = "ALYSSA:C 100%"      # the maker's pen name; build_public_repo.py checks it is still here
@@ -636,10 +637,12 @@ class VirusEstimator:
     bridge CAN see:
 
       passive   the character's own rate (2.DAT @0x1e5500: gauge units per
-                one-second tick and the gauge size), run only while the local
-                player's gauge is itself ticking -- that is the clock, because
-                the gauge stops in door loads and cutscenes and the frame
-                counter does not. The tick (0x63b1f0) was read in full on
+                one-second tick and the gauge size), run against the game's
+                frame counter, which stops in room loads by itself (11/29,
+                from the 11/28 recordings; until then the clock also waited
+                on the local gauge, which shut it through the local player's
+                own heal pauses), less the teammate's own door loads when
+                this player is not loading too. The tick (0x63b1f0) was read in full on
                 2026-10-11 (extracted_data/combat/virus-passive-model.json):
                 condition, poison, bleeding and difficulty do NOT change it.
                 What does: holding the Charm (x0.75), playing an NPC character
@@ -742,11 +745,18 @@ class VirusEstimator:
     NPC_CLASS = (0.5, 0.7, 0.9, 1.0, 1.2, 1.4, 1.6, 1.0)     # by record +0xbd2 & 7, when +0xbc8 != 0
     START = (0.0, 0.3, 0.5, 0.8)                             # session option u8 0x308094 & 3: starting gauge
     START_OPT = 0x308094
-    # herbs and medicines: one of these appearing as a cure leaves means it was mixed, not used
-    MIXES = set(range(300, 319))
+    # herbs and medicines: one of these appearing as a cure leaves means it was mixed, not used.
+    # 15-18 are the four Capsule Shooters (BLUE / RED / GREEN / WHITE): Recovery Medicine, Hemostat,
+    # Mixed Herb (R+B) and Anti Virus load into them (item-combos.json, kinds 7/8/22/23, File 2), and
+    # a load shows as the item leaving and the shooter's count or colour changing. 12/05 Desperate Times:
+    # George loading his shooter was read as 1,260 s of cure on a crossing that came out 22.9 low.
+    MIXES = set(range(300, 319)) | {15, 16, 17, 18}
     BANDS = ((0.0, 50.0), (50.0, 80.0), (80.0, 90.0), (90.0, 100.0))
     HOLD = 90               # frames a gauge must sit on a band floor to count as a teammate's
-    CLOCK_GRACE = 90        # frames the clock stays open after the local gauge last moved
+    CLOCK_GRACE = 90        # frames the clock stays open after the local gauge last moved (CLOCK "local")
+    CLOCK = "frames"        # "frames": the game's frame counter alone; "local": the pre-11/29 gate
+    SOLO_LOAD = 110         # frames a teammate's own door load takes off his clock (11/28: median 3.6-4.0 s)
+    LOAD_TOGETHER = 150     # ... unless this player changed room this recently: loading together
 
     def __init__(self):
         self._reset()
@@ -790,10 +800,10 @@ class VirusEstimator:
     LAYOUT = {
         2: dict(rec=0x47bd30, stride=0x1100, hp=0x540, flags=0xbb8, flags2=0xbbc, item=0xcbe,
                 roster=0x760630, count=0x49135e, master=0x7d7a90, start=0x308094,
-                gas=0x04, down=0x08, full=0x10, daylight=0, jim=0x20, npc=(0xbc8, 0xbd2)),
+                gas=0x04, down=0x08, full=0x10, daylight=0, jim=0x20, act=0x54b, npc=(0xbc8, 0xbd2)),
         1: dict(rec=0x476dd0, stride=0x10e0, hp=0x544, flags=0xba0, flags2=0xba4, item=None,
                 roster=0x71a030, count=0x48c01e, master=0x825810, start=None,
-                gas=0, down=0x10, full=0x400, daylight=0x1000, jim=0x16, npc=None),
+                gas=0, down=0x10, full=0x400, daylight=0x1000, jim=0x16, act=0x54f, npc=None),
     }
 
     def _raw(self, p, snap: dict) -> dict | None:
@@ -809,14 +819,24 @@ class VirusEstimator:
             return None                                         # not the record the tracker is describing
         flags = struct.unpack_from("<I", rec, L["flags"])[0]
         flags2 = struct.unpack_from("<I", rec, L["flags2"])[0]
+        # Jim playing dead: the personal action is state 2, sub-state base + character, and the tick
+        # runs x10 while his action byte reads 0x41 and his step +0x0a is 3 or more (lying, getting
+        # up; disc 0x63b40c). In the same room this machine runs his handler, so both bytes are real
+        # and are tested as the disc does. In another room the handler is skipped: the action byte
+        # stays 0 and the step holds 0 from his entry until the release message writes 0xff, and
+        # 0xff then STAYS until his next state change. 11/28 End of the Road: 2,040 frames in
+        # (2, 0x20) with steps 0 / 0xff and the action byte 0; the old test (step not 1, 2 or 6)
+        # counted all of it, 16% of his gauge too much. So there only step 0 counts, which takes
+        # in the lie-down animation (the x10 starts a moment early) and drops everything after
+        # the release.
+        here = rec[L["act"]] == 0x41
         out = {"state": rec[0x08], "sub": rec[0x09], "step": rec[0x0a], "sub2": rec[0x0b],
                "akind": rec[0x148], "aid": rec[0x149], "flags": flags, "room": rec[0x1e2],
                "item": struct.unpack_from("<H", rec, L["item"])[0] if L["item"] else None,
                "gas": bool(flags & L["gas"]), "down": bool(flags & L["down"]), "full": bool(flags & L["full"]),
                "daylight": bool(flags2 & L["daylight"]),
-               # the personal action is state 2, and its sub-state is a base plus the character;
-               # for Jim that is lying down playing dead, which the tick runs ten times faster
-               "playdead": rec[0x08] == 2 and rec[0x09] == L["jim"] and rec[0x0a] not in (1, 2, 6),
+               "playdead": rec[0x08] == 2 and rec[0x09] == L["jim"]
+                           and (rec[0x0a] >= 3 if here else rec[0x0a] == 0),
                "held": rec[0x08] == 1 and rec[0x09] == 0xBA}    # File 2: in enemy type 44's hold (x30)
         if L["npc"]:
             npc = struct.unpack_from("<H", rec, L["npc"][0])[0]
@@ -829,8 +849,12 @@ class VirusEstimator:
                 out["atype"], out["aroom"] = row[2], row[0x22]
         return out
 
-    def _hit_units(self, p, lost: int, snap: dict, raw: dict | None = None) -> tuple[float, str, list]:
-        """(gauge units, rule used, enemies believed in the room) for a health drop of `lost`."""
+    def _hit_units(self, p, lost: int, snap: dict, raw: dict | None = None,
+                   clipped: bool = False) -> tuple[float, str, list]:
+        """(gauge units, rule used, enemies believed in the room) for a health drop of `lost`.
+
+        `clipped`: the hit took health to 0 or 1, so `lost` is only what was left to take, not what the
+        attack dealt; any attack that can deal at least that much fits."""
         game = snap.get("game") or {}
         diff = str(game.get("difficulty") or "").lower()
         typical = self.HIT.get(diff, 1500)
@@ -851,14 +875,16 @@ class VirusEstimator:
         else:
             types, kind, how = {e[0] for e in there if 0 < (e[2] or 0) < 0x8000}, None, "enemies in the room"
             if not types:
-                if lost < self.SMALL * (p.get("maxHP") or 0):
+                if lost < self.SMALL * (p.get("maxHP") or 0) and not clipped:
                     return 0.0, "none: small drop, no living enemy listed", there
                 return typical, "typical: large drop, no living enemy listed", there
         for want in (kind, None):                   # first strike-or-grab as the game says, then either
             fits = [a[col][2] for tid in types for a in table.get(str(tid), ())
-                    if (want is None or a[0] == want) and a[col][0] <= lost <= a[col][1]]
+                    if (want is None or a[0] == want) and (a[col][0] <= lost <= a[col][1]
+                                                            or clipped and lost <= a[col][1])]
             if fits:
-                return sum(fits) / len(fits), f"matched {len(fits)} attack(s), {how}", there
+                return sum(fits) / len(fits), f"matched {len(fits)} attack(s), {how}" + \
+                    (", health clipped at 0/1" if clipped else ""), there
             if kind is None:
                 break
         return typical, f"typical: no attack deals that, {how}", there
@@ -877,6 +903,9 @@ class VirusEstimator:
         self.loc = None         # the local player's last reading, for _watch_local
         self.cured = {}         # slot -> frame a cure was last counted, so one use is not counted twice
         self.band = {}          # slot -> band index last seen
+        self.room = {}          # slot -> room last seen, for door loads
+        self.load = {}          # slot -> frames of a teammate's own door load still to be skipped
+        self.local_door = -999  # frame the local player last changed room
 
     def _per_frame(self, p, raw: dict | None = None, scenario: str = "") -> float | None:
         """Percent of gauge added per frame, by the tick's own arithmetic for the running game."""
@@ -920,8 +949,22 @@ class VirusEstimator:
                 out[it["type"]] = out.get(it["type"], 0) + max(1, it.get("count") or 0)
         return out
 
-    def _cures_used(self, players) -> dict:
-        """slot -> seconds of cure taken since the last look."""
+    @staticmethod
+    def _put_down(snap: dict, frames: int) -> set:
+        """{(seat, item type)} the item ledger saw dropped or handed over in the last 2 s.
+
+        11/29 Desperate Times: 12 of the 23 cures counted for the teammate from his inventory
+        were a recovery item put down (a ledger drop of that type within 3 s, mostly swaps for
+        something picked up), 660 s of pause that never happened. The pauses also covered 256
+        of his 285 s with the gas flag set, so the gas rate was blocked too. The ledger runs
+        before this on every poll."""
+        log = snap.get("itemLog") or {}
+        return {(e.get("from"), e.get("type")) for e in log.get("events") or []
+                if e.get("k") in ("drop", "handover") and frames - 60 <= (e.get("f") or 0) <= frames}
+
+    def _cures_used(self, players, put_down: set = frozenset()) -> dict:
+        """slot -> seconds of cure taken since the last look. Items the ledger saw put down
+        or handed over (`put_down`, {(seat, type)}) are not cures."""
         now = {p.get("slot"): self._bag(p) for p in players}
         gained = {s: {k for k, v in bag.items() if v > self.bag.get(s, {}).get(k, 0)}
                   for s, bag in now.items()}
@@ -936,8 +979,13 @@ class VirusEstimator:
                     continue
                 mixed = bool(gained[s] & self.MIXES)                       # became another herb or pill
                 handed = any(kind in g for o, g in gained.items() if o != s)  # someone else now has it
+                if (s, kind) in put_down:                                  # dropped or given, by the ledger
+                    continue
                 if not mixed and not handed:
-                    used[s] = used.get(s, 0) + secs * lost
+                    # the three pause timers (+0xbca 30 s, +0xbcc 90 s, +0xbce 180 s) are set, not added
+                    # to, and run side by side: two items at one look pause for the longer, not the sum
+                    # (12/05: nine Recovery Medicines leaving at once had counted as 270 s)
+                    used[s] = max(used.get(s, 0), secs)
         self.bag = now
         return used
 
@@ -1070,17 +1118,34 @@ class VirusEstimator:
             return
         ref = live[0]
 
-        # the clock: is the local gauge ticking?
+        # the clock: the game's own frame counter (0x4912b8, in the clock block 0x4912a0 the tick
+        # itself counts on). It stops while a room loads -- 11/28, 253 door loads over five runs, a
+        # 3.6-4.0 s load moved it about one second -- so a load needs no gate of its own. Until 11/29
+        # the clock was also shut whenever the local gauge stood still, which mostly meant the LOCAL
+        # player's own heal pauses (30 s and 180 s timers: 1.8 to 6.4 min a run on 11/28), when the
+        # teammate's gauge goes on ticking. CLOCK = "local" keeps that old gate, for comparison only.
         if self.ref_virus is None or ref["virus"] != self.ref_virus:
             self.ref_moved = frames
         self.ref_virus = ref["virus"]
         step = frames - self.frames if self.frames is not None else 0
         self.frames = frames
-        if not 0 <= step < 300:
-            step = 0
-        ticking = (ref.get("antivirustime") or 0) > 0 or frames - (self.ref_moved or 0) <= self.CLOCK_GRACE
+        if not 0 <= step < 300:                     # 11/28: the counter jumps ~370 frames now and then
+            step = 0                                # with the gauge unmoved: not time, dropped
+        ticking = self.CLOCK != "local" or (ref.get("antivirustime") or 0) > 0 \
+            or frames - (self.ref_moved or 0) <= self.CLOCK_GRACE
+        # the teammate's own door loads: his game stops for them, this counter does not, unless
+        # this player is loading too (they mostly go through doors together)
+        rooms = {p.get("slot"): p.get("roomID") for p in players}
+        if rooms.get(ref.get("slot")) != self.room.get(ref.get("slot")):
+            self.local_door = frames
+            self.load = {}                          # loading together: this counter stopped as well
+        for p in stuck:
+            s = p.get("slot")
+            if s in self.room and rooms[s] != self.room[s] and frames - self.local_door > self.LOAD_TOGETHER:
+                self.load[s] = self.SOLO_LOAD
+        self.room = rooms
 
-        cures = self._cures_used(players)
+        cures = self._cures_used(players, self._put_down(snap, frames))
         for p in stuck:
             slot = p.get("slot")
             raw = self._raw(p, snap)
@@ -1106,13 +1171,24 @@ class VirusEstimator:
                 self.est[slot] = start + since * plain
             elif ticking and (p.get("antivirustime") or 0) <= 0:
                 # HP 0 is downed, not dead: the tick runs x60 there (live, 2026-10-24), so no HP gate
-                skip = min(step, self.calm.get(slot, 0))
+                load = min(step, self.load.get(slot, 0))       # his door load: no time passes for him
+                self.load[slot] = self.load.get(slot, 0) - load
+                skip = min(step - load, self.calm.get(slot, 0))
                 self.calm[slot] = self.calm.get(slot, 0) - skip
-                self.est[slot] += (step - skip) * rate
+                self.est[slot] += (step - load - skip) * rate
             hp, was = p.get("HP") or 0, self.hp.get(slot)
+            # A hit that lands at 1 HP (1 -> 0, a downing blow) or takes the last few points shows a drop
+            # of 1-30 HP, under the size test, yet adds the attack's whole virus: the local gauge on 12/05,
+            # Alyssa 1 -> 0 at 23:50:59, +4,230 units. With the game showing a hit or grab (record +0x08
+            # 3 or 5) and health now 0 or 1, it counts whatever its size. 12/05 Decisions: 11 such teammate
+            # hits in one run, most of the File 1 shortfall. A drop to 0 counts too when the record has
+            # already moved on to the downed state: only a strike downs (a grab tick stops at 1, disc
+            # 0x63c1b4), and on a remote record the hit state is often gone by the next sample.
+            clipped = was is not None and was > hp <= 1 and raw is not None \
+                and (raw["state"] in (3, 5) or hp == 0 and raw["down"])
             if was is not None and (p.get("bleedtime") or 0) <= 0 \
-                    and was - hp >= max(30, 0.02 * (p.get("maxHP") or 0)):
-                units, rule, there = self._hit_units(p, was - hp, snap, raw)
+                    and (was - hp >= max(30, 0.02 * (p.get("maxHP") or 0)) or clipped):
+                units, rule, there = self._hit_units(p, was - hp, snap, raw, clipped)
                 if self.calm.get(slot, 0) > 0:
                     units, rule = 0.0, "none: a cure is in effect (" + rule + ")"
                 self.est[slot] += units * 100.0 / self.GAUGE[p.get("type") or p.get("name")][1]
@@ -1143,6 +1219,157 @@ class VirusEstimator:
 # --------------------------------------------------------------------------
 # the recorder -- keeps the raw bytes, so a session can be re-read later
 # --------------------------------------------------------------------------
+
+class EnemyGates:
+    """Which roster enemies the level's scripts have switched off: `act` 0 on those rows (2026-11-29).
+
+    A level places every enemy it will ever use in the roster from the start, and its scripts switch
+    them on and off. Two switches, both read off the decoded scripts (extract_enemy_gates.py, output
+    extracted_data/scripts/enemy-gates.json):
+
+      member  ENEMY_SET_ENABLE_LOCAL / _SYNCED(group, member, v) store v at roster +0x2e of the
+              FIRST row whose +0x04 / +0x2d match (0x57d6f0 / 0x57d660). A row an op names reading 0
+              is dormant. Rows no op names are live with +0x2e at 0, and so are later rows that share a
+              pair (the Nyx core's body and Tyrant parts): the op never reaches them.
+      group   ENEMY_GROUP_BIT_SET / _CLEAR(group), a 256-bit set at 0x490f24. A cleared group's rows
+              are dormant. The set is not in any recording, so the block that cleared it is dated by
+              the moment one of the members only that block enables flips 0 to 1. Every group starts on.
+
+    Recording-confirmed on the five 11/28 runs (Analysis 11/29, _docs/reference/enemy-active-gate.md):
+    2,278 entity samples of switched-off members, none moving or taking damage but the sample the
+    flag flipped on; no entity of a cleared group moved after its clear. The Wild Things Titans (one
+    switched off and one on at the elephant-pit trap, the boss Titan off through the Stalker fight),
+    Underbelly's fleas (off until the Platform cutscene) and zombies (groups 1 and 2 cleared there),
+    and the nine cleared zombies listed in Desperate Times' Front entrance through the final wave.
+
+    The mechanism, off the disc (enemy-active-gate.md): the room-load builder 0x696610 skips a row whose
+    group bit is clear (so Underbelly's fleas, groups 4 and 5, were never built before the cutscene), and
+    clearing a bit despawns nothing; a row with +0x2a != 0 starts in the hold state (entity +0x08 = 5) and
+    waits there for +0x2e. The member test above is the observable proxy for both.
+
+    Display only. Nothing is dropped: the guide hides `act: 0` rows, and `gate` says why ("member",
+    "group").
+
+    2026-12-08 (run-1205-gates): the group set itself is read where it can be (GROUP_BITS, both files), and
+    then it decides, not the dating. On the 12/06 Desperate Times run the dating matched the live bits on all
+    3,179 samples (both changes, 02:20:20 and 02:31:01, to the second), so nothing changes there. What the
+    dating could not do: a group the level start leaves off and only an undateable block sets (Hellfire's boss
+    room, groups 50 Suspended and 56 Lickers, set by r002.evb slot 2 006b4, which names no member) was
+    assumed on, so the boss and four Lickers showed from the first entry on 12/05 although the game had
+    built none of them (roster +0x01 0xff) until the cutscene at 22:51:43. Without bits such a group now
+    starts off and comes on when one of its rows is built, which the disc's build gate allows only with the
+    bit set (0x696610 / File 1 0x688c40). The bits are sanity-checked: the level-start groups no block ever
+    clears must read set, or the read is ignored (File 1's address is disc-traced, not yet read live)."""
+
+    _DOC = None
+    # The group set, 256 bits: File 2 0x490f24 (opcodes.json 0x164, live in rec `egroups` since 11/29), File 1
+    # 0x48bbc0 (DISC, ops 0x164 0x662380 / 0x165 0x6623c0, _docs/reference/enemy-active-gate.md §4; first live read
+    # 12/08 on, recorded as `egroups` too)
+    GROUP_BITS = {2: 0x490f24, 1: 0x48bbc0}
+
+    def __init__(self):
+        self.key, self.level = None, None
+        self.groups_off: set[int] = set()
+        self.pending: set[int] = set()              # 12/08: off until a row of the group is built
+        self.always: set[int] = set()               # 12/08: on from the start and never cleared (the bits' check)
+        self.fired: set[int] = set()
+        self.prev: dict = {}
+        self.source = None                          # "bits" or "dated", for /status
+
+    @staticmethod
+    def bit_set(bits: bytes, g: int) -> bool:
+        return bool(bits[g >> 3] >> (g & 7) & 1)
+
+    @classmethod
+    def doc(cls) -> dict:
+        if cls._DOC is None:
+            cls._DOC = {}
+            f = find_file("enemy-gates.json") or \
+                (Path(__file__).resolve().parent.parent.parent / "extracted_data" / "scripts" / "enemy-gates.json")
+            try:
+                cls._DOC = json.loads(f.read_text(encoding="utf-8")).get("levels") or {}
+            except Exception:                       # noqa: BLE001 - no table: every enemy stays shown
+                pass
+        return cls._DOC
+
+    def _reset(self, key):
+        self.key, self.groups_off, self.fired, self.prev = key, set(), set(), {}
+        self.pending, self.always = set(), set()
+        scen, file = key
+        L = next((v for v in self.doc().values() if v.get("scenario") == scen and v.get("file") == file), None)
+        if L:
+            enable = {tuple(p) for p in L.get("enable") or []}
+            uses = {tuple(int(x) for x in k.split(",")): n for k, n in (L.get("uses") or {}).items()}
+            start = {tuple(p) for b in L.get("blocks") or [] if b["at"].startswith("LEVEL SCRIPT") and " slot 1 " in b["at"]
+                     for p in b["on"]}
+            blocks, undated = [], set()
+            for b in L.get("blocks") or []:
+                if b["at"].startswith("LEVEL SCRIPT") and " slot 1 " in b["at"]:
+                    continue                        # the level's start: everything it sets is on already
+                on = [tuple(p) for p in b["on"] if tuple(p) not in start]
+                keys = [p for p in on if uses.get(p, 0) == 1] or on
+                if keys and b["clear"] + b["set"]:
+                    blocks.append((set(keys), b["clear"], b["set"]))
+                elif not keys:
+                    undated |= set(b["set"])        # set somewhere a recording cannot date: assume on
+            # A group the level's start does not set starts off: it is not built until a block sets it (the Nyx
+            # fight's group 11, its body and Tyrant). A dateable block turns it on when its member flips; an
+            # undateable one (12/08, Hellfire's 50 and 56) when a row of the group is first built. Anything
+            # else starts on.
+            init = set(L.get("init") or [])
+            self.pending = undated - init
+            self.groups_off = ({g for _k, _c, st in blocks for g in st} - init - undated) | self.pending
+            self.always = init - {g for b in L.get("blocks") or [] for g in b["clear"]}
+            self.level = (enable, blocks, set(L.get("touched") or []))
+        else:
+            self.level = None
+
+    def mark(self, snap: dict, roster: bytes | None, bits: bytes | None = None):
+        """bits: the live group set (GROUP_BITS), 32 bytes, when it was read; it then decides the group test."""
+        game = snap.get("game") or {}
+        key = (game.get("scenario"), game.get("currentFile"))
+        if key != self.key:
+            self._reset(key)
+        if not self.level or not roster:
+            return
+        enable, blocks, touched = self.level
+        n = len(roster) // 0x60
+        first = {}
+        for i in range(n):
+            first.setdefault((roster[i * 0x60 + 4], roster[i * 0x60 + 0x2d]), i)
+        cur = {p: roster[i * 0x60 + 0x2e] for p, i in first.items() if p in enable}
+        if self.prev:
+            for bi, (keys, clear, sets) in enumerate(blocks):
+                if bi not in self.fired and any(cur.get(p) == 1 and self.prev.get(p) == 0 for p in keys):
+                    self.fired.add(bi)
+                    self.groups_off -= set(sets)
+                    self.pending -= set(sets)
+                    self.groups_off |= set(clear)
+        self.prev = cur
+        if self.pending:
+            # 12/08: a built row proves its group's bit was set when its room loaded (the builder skips it otherwise)
+            for i in range(n):
+                g = roster[i * 0x60 + 4]
+                if g in self.pending and roster[i * 0x60] == i and roster[i * 0x60 + 1] not in (0, 0xff):
+                    self.pending.discard(g)
+                    self.groups_off.discard(g)
+        if bits and len(bits) >= 32 and all(self.bit_set(bits, g) for g in self.always):
+            self.groups_off = {g for g in touched if not self.bit_set(bits, g)}
+            self.source = "bits"
+        else:
+            self.source = "dated"
+        for e in snap.get("enemies") or []:
+            i = (e.get("slot") or 0) - 1
+            if not 0 <= i < n or roster[i * 0x60] != i:
+                continue
+            g, m = roster[i * 0x60 + 4], roster[i * 0x60 + 0x2d]
+            if (g, m) in enable and first.get((g, m)) == i and roster[i * 0x60 + 0x2e] == 0:
+                e["act"], e["gate"] = 0, "member"
+            elif g in self.groups_off and e.get("src") != "e":
+                # the bit gates building at room load only (0x696610); clearing it despawns nothing, so an
+                # enemy already built stays live until its room reloads
+                e["act"], e["gate"] = 0, "group"
+
 
 class EnemyPositions:
     """Where every enemy is, from the game's own two records of it.
@@ -1178,6 +1405,16 @@ class EnemyPositions:
     and left out: hazards and scenery, none took a real run of damage on record.
     Gnaw (16) is left out by choice. A type 33 sharing the Stalker's room is one of
     the two lionesses in that fight, and gets a bar of its own.
+
+    BOSS_ROOMS narrows a type to the rooms where it is the boss. 2026-12-08 (dorothy):
+    Flashback places type 51 in eight rooms, but only the Intensive care unit's copy
+    (room 16, behaviour 8, HP column 7, inside the plant bulb that is the room's own
+    model) is the fight. The other seven (behaviour 13, column 0) are parked 10 m off
+    their room's floor, have no entity until the ICU fight is over, then hop between
+    fixed floor points and back; in three recorded runs none took a point of damage.
+    They carry the same 9,000-14,200 HP, so before this every hall showed a full
+    "Dorothy" bar on stream. DISC (enemy-placements.json) + RECORDING (rec 10/18,
+    11/21, 11/29).
     """
 
     # base, stride, offset of the roster index, offset of HP and max HP
@@ -1185,7 +1422,10 @@ class EnemyPositions:
     SLOTS = 50
     BOSSES = {15: "Nyx Tyrant", 19: "Giant Leech", 20: "Suspended", 29: "G-Type",
               32: "Titan", 33: "Stalker", 41: "Tyrant", 42: "Nyx Body", 43: "Thanatos",
-              44: "Nyx Core", 45: "Axe Man", 51: "Dorothy", 64: "Giga Bite"}
+              44: "Nyx Core", 45: "Axe Man", 51: "Dorothy", 64: "Gigabyte"}
+    # 64 was "Giga Bite" until 11/29: the guide's name for type 18, the swarm (ER). The boss is Gigabyte, the community
+    # tracker's label for this 5,800 HP type; no English disc string names either
+    BOSS_ROOMS = {51: {16}}  # type -> the only rooms where it is a boss (see the docstring)
     STALKER_MIN = 4000      # type 33 is also every ordinary lioness, 800 to 2,300
 
     # The one door played as a fight: File 1, Outbreak, the north doors of Behind the
@@ -1197,6 +1437,7 @@ class EnemyPositions:
 
     def __init__(self, ram: "Ram"):
         self.ram = ram
+        self.gates = EnemyGates()
 
     def feed(self, snap: dict):
         file = (snap.get("game") or {}).get("currentFile")
@@ -1205,8 +1446,25 @@ class EnemyPositions:
             return
         count = self.ram.u8(L["count"]) or 0
         roster = self.ram.read(L["roster"], count * 0x60) if count else None
-        self.apply(snap, roster, self.ram.read(P[0], self.SLOTS * P[1]), file)
+        bits = self.ram.read(EnemyGates.GROUP_BITS[file], 32) if file in EnemyGates.GROUP_BITS else None
+        self.apply(snap, roster, self.ram.read(P[0], self.SLOTS * P[1]), file, self.gates, bits)
         self.boss_door(snap)
+        self.game_camera(snap)
+        rs = RoomStates.read(self.ram, file)     # 12/03: the game's own show/hide and collision-group state
+        if rs:
+            snap["roomStates"] = rs
+
+    # 2026-11-30, the game's camera table (DISC, File 2 2.DAT loader 0x594610 and choice 0x594f00; File 1 loader
+    # 0x58DE90): +0 loaded, +1 the room's camera count, +3 the camera in use (0xFF none), +0x24 the record index of
+    # the player the camera follows (rec + i * stride). _docs/game-cameras.md.
+    CAMERA = {2: 0x3B31D0, 1: 0x3AEF50}
+
+    def game_camera(self, snap: dict):
+        game = snap.get("game") or {}
+        at = self.CAMERA.get(game.get("currentFile"))
+        h = self.ram.read(at, 0x28) if at else None
+        if h and h[0] and h[3] != 0xFF and h[3] < h[1]:
+            snap["camera"] = {"id": h[3], "slot": h[0x24] + 1, "n": h[1]}
 
     def boss_door(self, snap: dict):
         game = snap.get("game") or {}
@@ -1220,7 +1478,16 @@ class EnemyPositions:
 
     @classmethod
     def entities(cls, pool: bytes | None, file: int) -> list:
-        """[[pool slot, roster index, x, height, z, heading, room, type, HP, max HP], ...]"""
+        """[[pool slot, roster index, x, height, z, heading, room, type, HP, max HP,
+             lower motion id, lower frame, upper motion id, upper frame, loop starts x2, blocks 2-7,
+             last hit, Nyx core opening], ...]
+
+        The motion fields (2026-11-19) assume the entity keeps the player record's motion
+        blocks: 0x20 bytes at +0x1E4 (lower body) and +0x204 (upper), each {f32 frame,
+        f32 length, f32 loop start, u16 flags, u16 motion id, ...}. That holds for players
+        on 50,000+ recorded samples (ids and lengths match the disc's motion files), and the
+        entity already shares the player's +0x38 position, +0x92 facing and +0x1E2 room.
+        For enemies it is unconfirmed until a live run."""
         P = cls.POOL.get(file)
         if not pool or not P:
             return []
@@ -1235,7 +1502,125 @@ class EnemyPositions:
             out.append([n, pool[b + P[2]], round(x, 1), round(y, 1), round(z, 1),
                         struct.unpack_from("<H", pool, b + 0x92)[0],
                         struct.unpack_from("<H", pool, b + 0x1e2)[0], pool[b + 3],
-                        *struct.unpack_from("<hh", pool, b + P[3])])
+                        *struct.unpack_from("<hh", pool, b + P[3]),
+                        *cls.motion(pool, b), *cls.loops(pool, b), cls.extra(pool, b),
+                        # 11/30: the last hit, [kind +0x141, reaction level +0x140, part +0x13E] (DISC, 0x611EC0; a firearm
+                        # crit writes kind 9, the zombie head burst). Whether it stays set after the hit frame: a live run.
+                        [pool[b + 0x141], pool[b + 0x140], pool[b + 0x13E]],
+                        cls.opening(pool, b, file),
+                        # 11/30 (game-effects): the last hit's point (+0x120, world cm) and direction (+0x12C, the shot's
+                        # travel), written by the hit test (DISC 0x54A040 / 0x54A860 / 0x54ADF0). The 3D VIEW spawns
+                        # the game's hit effect there; older rows play it at the chest. File 1 offsets assumed the same.
+                        cls.hit_at(pool, b),
+                        # 12/01 (motion-fidelity): the game's blend state for blocks 0 and 1 (cls.blend)
+                        cls.blend(pool, b),
+                        cls.lengths(pool, b)])                  # 12/02: [21], block lengths
+        return out
+
+    @staticmethod
+    def lengths(buf: bytes, b: int = 0) -> list:
+        """[lower, upper] block lengths (+0x04), 0 when unreadable.
+
+        2026-12-02 (motion-fidelity), RECORDING, the 12/02 motion test run: under a lower id of 0 the block still runs a motion
+        whose length names it (the last lower motion, or idle 100 at 200, 107 at 28); the guide resolves the legs by it."""
+        out = []
+        for at in (0x1E4, 0x204):
+            v = struct.unpack_from("<f", buf, b + at + 4)[0] if b + at + 8 <= len(buf) else 0.0
+            out.append(round(v, 1) if math.isfinite(v) and 0 <= v < 1e5 else 0.0)
+        return out
+
+    @staticmethod
+    def blend(buf: bytes, b: int = 0) -> list:
+        """[lower, upper]: each [step, weight, ticks left] while the block is blending into a new motion, else 0.
+
+        2026-12-01 (motion-fidelity), RECORDING, the 11/20, 11/24 and 11/28 motion taps (raw blocks at 15 Hz): the
+        second half of a motion block is the game's own blend from the pose a group had when its motion changed into
+        the new motion. +0x10 f32 step, +0x14 f32 weight (the step on the motion's first tick, +step a 30 Hz tick),
+        +0x18 u32 ticks left (1/step - 2 at the start, -1 a tick), flag 0x800 set while it runs. The game picks the
+        step per change (survivors mostly 1/6, zombies 1/11 and 1/21, some changes none): the motion id names it 84%
+        of the time, the (from, to) pair 91%, so the guide needs the block's own value. Not yet traced in the code."""
+        out = []
+        for at in (0x1E4, 0x204):
+            if b + at + 0x1C > len(buf):
+                return [0, 0]
+            flags = struct.unpack_from("<H", buf, b + at + 0x0C)[0]
+            step, w = struct.unpack_from("<ff", buf, b + at + 0x10)
+            k = struct.unpack_from("<I", buf, b + at + 0x18)[0]
+            ok = flags & 0x800 and math.isfinite(step) and 0 < step <= 1 and math.isfinite(w) and k < 100
+            out.append([round(step, 4), round(w, 4), k] if ok else 0)
+        return out
+
+    @staticmethod
+    def hit_at(buf: bytes, b: int):
+        """[x, y, z, dx, dy, dz] of the last hit on this entity, or None while nothing has hit it (11/30)."""
+        v = struct.unpack_from("<6f", buf, b + 0x120)
+        if not all(math.isfinite(x) and abs(x) < 1e6 for x in v) or not any(v[3:]):
+            return None
+        return [round(x, 1) for x in v[:3]] + [round(x, 3) for x in v[3:]]
+
+    @staticmethod
+    def opening(buf: bytes, b: int, file: int):
+        """How open Nyx's core is, 0 to 1, or None for anything else (11/30).
+
+        DISC, File 2: the core (type 44) keeps the Tyrant's damage fraction at +0xD30 (clamp01((max - HP) / max),
+        0x70FAC0) and eases +0xD28 toward it (0x70F380, step +0xD2C); +0xD28 is both the visible opening and the
+        damage multiplier on the core. Each frame 0x70F594 scales the core's node 49 matrix by 0.5 + 4 x +0xD28
+        while it is above 0. On the 11/28 feed +0xD28 runs 0 to 1 as the Tyrant goes 3000 to 0."""
+        if file != 2 or buf[b + 3] != 44 or b + 0xD2C > len(buf):
+            return None
+        v = struct.unpack_from("<f", buf, b + 0xD28)[0]
+        return round(min(1.0, max(0.0, v)), 3) if math.isfinite(v) else None
+
+    @staticmethod
+    def extra(buf: bytes, b: int = 0) -> list:
+        """[[id, frame, loop start or -1], ...] for motion blocks 2-7, one per body group past the first two;
+        [] when the creature uses none.
+
+        2026-11-29, from the 11/28 End of the Road watch feed (raw records at 2 Hz) and the disc's shared motion
+        code, which addresses entity + 0x1E4 + 0x20*k: block k drives body group k. A zombie or survivor fills
+        blocks 0 and 1. Nyx (type 44) fills six (2: the 200 motions, 3: the 300s, 4 and 5: the 400s), its Body
+        (42) eight and its Tyrant piece (15) four, each with its own frame and length."""
+        out = []
+        for k in range(2, 8):
+            at = b + 0x1E4 + 0x20 * k
+            if at + 0x10 > len(buf):
+                break
+            mid = struct.unpack_from("<H", buf, at + 0x0E)[0]
+            fr, ls = struct.unpack_from("<f", buf, at)[0], struct.unpack_from("<f", buf, at + 8)[0]
+            flags = struct.unpack_from("<H", buf, at + 0x0C)[0]
+            out.append([mid, round(fr, 1) if math.isfinite(fr) and 0 <= fr < 1e5 else 0.0,
+                        (round(ls, 1) if math.isfinite(ls) and 0 <= ls < 1e5 else 0.0) if flags & 1 else -1])
+        while out and not out[-1][0]:
+            out.pop()
+        return out
+
+    @staticmethod
+    def loops(buf: bytes, b: int = 0) -> list:
+        """[lower loop start, upper loop start] from a character record at b; -1 for a motion that does not loop.
+
+        2026-11-22, from the 11/20-21 motion tap (feed-20261120-223242, Alyssa on End of the Road): each motion
+        block is {f32 frame, f32 length, f32 loop start, u16 flags, u16 id}. Flag bit 0 is set on every motion seen
+        to wrap (walk 101 128 -> 48, run 103 70 -> 24, idle 100 200 -> 0, Alyssa's backstep 300 58 -> 0) and clear
+        on the one-shots (pick up 193, tackle 233, door 340/342). Measured, not traced in the code."""
+        out = []
+        for at in (0x1E4, 0x204):
+            if b + at + 0x10 > len(buf):
+                return [None, None]
+            ls = struct.unpack_from("<f", buf, b + at + 8)[0]
+            flags = struct.unpack_from("<H", buf, b + at + 0x0C)[0]
+            out.append((round(ls, 1) if math.isfinite(ls) and 0 <= ls < 1e5 else 0.0) if flags & 1 else -1)
+        return out
+
+    @staticmethod
+    def motion(buf: bytes, b: int = 0) -> list:
+        """[lower id, lower frame, upper id, upper frame] from a character record at b."""
+        out = []
+        for at in (0x1E4, 0x204):
+            if b + at + 0x10 > len(buf):
+                return [None] * 4
+            fr = struct.unpack_from("<f", buf, b + at)[0]
+            out += [struct.unpack_from("<H", buf, b + at + 0x0E)[0],
+                    round(fr, 1) if math.isfinite(fr) and 0 <= fr < 1e5 else None]
         return out
 
     @classmethod
@@ -1243,7 +1628,24 @@ class EnemyPositions:
         kind, top = e.get("nameID"), e.get("maxHP") or 0
         if top >= 32767 or (kind == 33 and top < cls.STALKER_MIN):
             return None                                 # 32767 is a prop: type 41 has four
+        rooms = cls.BOSS_ROOMS.get(kind)
+        if rooms is not None and e.get("roomID") not in rooms:
+            return None                                 # Flashback's seven hall copies of type 51
         return cls.BOSSES.get(kind)
+
+    @staticmethod
+    def parked(row: bytes, q: list) -> bool:
+        """True when entity q is this machine's parked copy of a roster row that is in another room.
+
+        2026-12-08 (run-1205-gates), RECORDING + DISC: a cross-room pursuer row (roster +0x26) is built
+        on every machine that loads a room of its zone (build pass 2, enemy-active-gate.md), so online
+        the local game keeps a copy in the local player's room (+0x1E2) while the network moves the row
+        (+0x22) with the teammates. The copy sits in hold state 5 (zombie substate 17, 'in another
+        room'; Titan 5/x) with the row's coordinates from the other room, and its HP is the row's as of
+        the last local room load. 12/05 runs: 9,513 of 9,531 entity samples whose room differs from the
+        row's were held copies (the rest a pursuer crossing a door), and every one of the 2,114 HP
+        disagreements on the Decisions runs. So the row is the truth for these: position, room and HP."""
+        return len(row) >= 0x24 and len(q) > 6 and q[6] != struct.unpack_from("<H", row, 0x22)[0]
 
     @staticmethod
     def live_hp(e: dict, q: list) -> bool:
@@ -1254,8 +1656,10 @@ class EnemyPositions:
         return False
 
     @classmethod
-    def apply(cls, snap: dict, roster: bytes | None, pool: bytes | None, file: int):
-        """Put x / y / z / facing / src / liveHP / boss on each enemy with a roster row."""
+    def apply(cls, snap: dict, roster: bytes | None, pool: bytes | None, file: int, gates: "EnemyGates | None" = None,
+              bits: bytes | None = None):
+        """Put x / y / z / facing / src / liveHP / boss / var on each enemy with a roster row, and act 0
+        on the ones the level's scripts have switched off (EnemyGates)."""
         ents = cls.entities(pool, file)
         live = {}
         for e in ents:
@@ -1278,9 +1682,29 @@ class EnemyPositions:
             row = roster[i * 0x60:(i + 1) * 0x60]
             if row[0] != i:
                 continue
+            # +0x03 is the disc placement record's appearance variant (enemy-placements.json
+            # _record_fields), copied into the roster: E<type>_<variant>.NBD. Wild Things 11/28: the
+            # Stalker row reads 0 (E33_00), every lioness 1 (E33_01).
+            e["var"] = row[3]
             q = live.get(i)
-            if q and row[1] != 0xff:
+            if q and row[1] != 0xff and not cls.parked(row, q):     # 12/08: a parked copy keeps the row's
                 e.update(x=q[2], y=q[3], z=q[4], facing=q[5], posRoom=q[6], src="e")
+                if len(q) > 13 and q[10] is not None:
+                    e["motion"] = q[10:14]              # [lower id, frame, upper id, frame]
+                    if len(q) > 15:
+                        e["motionLoop"] = q[14:16]      # loop starts, -1 = plays once
+                    if len(q) > 16 and q[16]:
+                        e["motionX"] = q[16]                    # blocks 2-7 (11/29: Nyx and its pieces)
+                    if len(q) > 17 and q[17]:
+                        e["hitKind"] = q[17]                   # 11/30: [kind, level, part] of the last hit
+                    if len(q) > 18 and q[18] is not None:
+                        e["open"] = q[18]                      # 11/30: Nyx's core opening, 0 to 1
+                    if len(q) > 20 and q[20]:
+                        e["motionBlend"] = q[20]               # 12/01: the game's blend state, blocks 0 and 1
+                    if len(q) > 21:
+                        e["motionLen"] = q[21]                 # 12/02: block lengths
+                    if len(q) > 19 and q[19]:
+                        e["hitAt"] = q[19]                     # 11/30: last hit point + direction
                 fix["entity"] += 1
                 if cls.live_hp(e, q):
                     hp["entity"] += 1
@@ -1290,6 +1714,9 @@ class EnemyPositions:
             e.update(x=x, y=y, z=z, facing=struct.unpack_from("<I", row, 0x0c)[0] & 0xffff,
                      src="s" if row[1] == 0 else "r")
             fix["spawn" if row[1] == 0 else "roster"] += 1
+        if gates is not None:
+            gates.mark(snap, roster, bits)
+            snap["enemyGates"] = gates.source
         snap["enemyFix"] = fix
         snap["enemyHp"] = hp
         if pool is not None:
@@ -1297,13 +1724,315 @@ class EnemyPositions:
 
     @classmethod
     def fixes(cls, roster: bytes | None, pool: bytes | None, file: int) -> list:
-        """[[roster index, x, z, facing, room], ...], by the same tests as apply()."""
+        """[[roster index, x, z, facing, room, height], ...], by the same tests as apply().
+        Height is last so readers that index the first five are unchanged."""
         count = len(roster) // 0x60 if roster else 0
         live = {}
         for e in cls.entities(pool, file):
             live.setdefault(e[1], e)
-        return [[i, q[2], q[4], q[5], q[6]] for i, q in sorted(live.items())
-                if i < count and roster[i * 0x60] == i and roster[i * 0x60 + 1] != 0xff]
+        # motion last (2026-11-22, the guide's 3D map): [lower id, frame, upper id, frame, lower loop, upper loop]
+        # 11/29: blocks 2-7 ride as the motion list's 7th entry, only for a creature that uses them
+        # 12/01 (motion-fidelity): the blend state rides as the 8th entry, blocks 2-7 ([] when none) staying 7th
+        return [[i, q[2], q[4], q[5], q[6], q[3], q[10:16] + [q[16] if len(q) > 16 and q[16] else [], q[20] if len(q) > 20 else 0, q[21] if len(q) > 21 else [0, 0]]]
+                for i, q in sorted(live.items())
+                if i < count and roster[i * 0x60] == i and roster[i * 0x60 + 1] != 0xff
+                and not cls.parked(roster[i * 0x60:(i + 1) * 0x60], q)]
+
+    HOLD_AT = 0x11C     # player record: pointer to the pool entity holding them
+
+    @classmethod
+    def holder(cls, rec: bytes | None, ents: list, file: int) -> int | None:
+        """Roster index of the creature holding this survivor, or None.
+
+        2026-11-25, from recordings (not traced in the code): while a survivor plays a held-by
+        motion (lower id under 100), player record +0x11C points at a pool entity (File 2
+        0x403db0 + n*0xdb0, File 1 0x3ffca0 + n*0xd90). On the 11/24 Desperate Times run it named
+        the grabber on all 89 held samples, among them a dog and a crow that were not the
+        nearest creature; across 21 recordings, both files, 1,556 of 1,728 held samples agree
+        with the nearest creature and the rest point at one playing its own grab motion. The
+        pointer stays set after the release, so it is only read while the held motion plays."""
+        P = cls.POOL.get(file)
+        if not P or not rec or len(rec) < 0x214:
+            return None
+        if not 0 < struct.unpack_from("<H", rec, 0x1E4 + 0x0E)[0] < 100:
+            return None
+        off = (struct.unpack_from("<I", rec, cls.HOLD_AT)[0] & 0x1FFFFFFF) - P[0]
+        if off < 0 or off % P[1] or off // P[1] >= cls.SLOTS:
+            return None
+        n = off // P[1]
+        return next((q[1] for q in ents if q[0] == n), None)
+
+
+class NpcPositions:
+    """Scenario NPCs (the Desperate Times officers, ...): their own pool, outside the enemy pool.
+
+    Decoded off the disc 11/25 (_docs/npc-entities.md): File 2 0x3EC2A0, 10 x 0x1180 (File 1
+    0x3E8230 x 0x1170); +0 in use, +1 in the local player's room, +2 kind 1 = NPC, position f32
+    +0x38, facing +0x92, room +0x1E2, HP/max at +0x540 (File 1 +0x544), NPC id u16 at +0xBC8
+    (File 1 +0xBB4; N<id>.NBD, motion rn<scenario>_tbl.bin). Motion blocks as on players,
+    disc-consistent only. Corroborated on the 11/24 run: zombies' target pointers held slot 9
+    on the Rooftop and in the stairwell, where the officer was. Never read live yet.
+
+    Rows: [slot, NPC id, x, z, facing, room, height, motion+loops, HP, max HP, in local room, held item].
+
+    12/02 (npcs): held item = the equipped instance (+0xC8C, the player record's field; File 1 +0xC7C) and its attack id
+    0x2C on, through HELD_ITEM, as for players. RECORDING (raw pool, 11/29 and 12/02 Desperate Times): the officers 18 and
+    102 and Marvin read attack id 1 = item 0, the Handgun, which the script gives and equips (GIVE_ITEM_TO_NPC /
+    NPC_EQUIP_ITEM, r015); every other NPC reads 0. None when nothing is equipped."""
+
+    POOL = {2: (0x3EC2A0, 0x1180, 0xBC8, 0x540), 1: (0x3E8230, 0x1170, 0xBB4, 0x544)}
+    SLOTS = 10
+
+    @classmethod
+    def read_pool(cls, ram: "Ram", file: int) -> bytes | None:
+        P = cls.POOL.get(file)
+        return ram.read(P[0], cls.SLOTS * P[1]) if P else None
+
+    @staticmethod
+    def held(pool: bytes, b: int, file: int):
+        """The NPC's held item id (HELD_ITEM), or None."""
+        eq = EQUIPPED_AT.get(file)
+        if not eq or b + eq + 0x2E > len(pool) or not pool[b + eq]:
+            return None
+        return HELD_ITEM.get(struct.unpack_from("<H", pool, b + eq + 0x2C)[0])
+
+    @classmethod
+    def rows(cls, pool: bytes | None, file: int) -> list:
+        P = cls.POOL.get(file)
+        if not pool or not P:
+            return []
+        out = []
+        for n in range(cls.SLOTS):
+            b = n * P[1]
+            if b + P[1] > len(pool) or not pool[b] or pool[b + 2] != 1:
+                continue
+            x, y, z = struct.unpack_from("<fff", pool, b + 0x38)
+            if not all(math.isfinite(v) and abs(v) < 1e6 for v in (x, y, z)):
+                continue
+            out.append([n, struct.unpack_from("<H", pool, b + P[2])[0], round(x, 1), round(z, 1),
+                        struct.unpack_from("<H", pool, b + 0x92)[0], struct.unpack_from("<H", pool, b + 0x1e2)[0],
+                        # 12/02 (npcs): the motion list takes the players' tail too, [blocks 2-7, blend, lengths], so the
+                        # 3D VIEW plays an NPC as it plays a survivor (NPCs run the player's frame routine, DISC)
+                        round(y, 1), EnemyPositions.motion(pool, b) + EnemyPositions.loops(pool, b)
+                        + [EnemyPositions.extra(pool, b), EnemyPositions.blend(pool, b), EnemyPositions.lengths(pool, b)],
+                        *struct.unpack_from("<hh", pool, b + P[3]), pool[b + 1], cls.held(pool, b, file)])
+        return out
+
+
+class RoomObjects:
+    """What moves in the room this machine has loaded: doors, push boxes, drawers (File 2 only).
+
+    Decoded off the disc 11/25 (_reference/collision/doors-objects.md, section 4), not yet seen
+    on a running game, so everything is read-only and each value is checked before it is sent:
+
+      mask     0x477450, 4 x u32, one bit per room-model mesh slot. A set bit means the slot
+               draws from the 64-byte matrix its pointer names, not its authored place.
+      pointers 0x477460 + slot*4. Doors point at their door record +0x20, props at their
+               entity's matrix, script tasks at the task +0x30.
+      doors    0x479720 + door*0x60, 16 records for the loaded room: +1 state (0 shut,
+               1 moving, 2 open), +6 slot, +7 sequence, +9 curve, +0xc tick (s16).
+      door HP  0x4776e0 + room*0x40 + door*2, s16, every room. Enemies lower it; at 0 or
+               below the game resets it to 500 and starts the break.
+
+    `m` rows are [slot, the 3x3 (row by row as stored), x, height, z], world units, the
+    matrix as the game stores it (translation at +0x30). The guide places the slot's piece
+    with it. `d` is every door not shut; `hp` every door of the room with HP set. `r` is the
+    first player's room (the loaded one in single player; online it is whoever is slot 1).
+    """
+
+    MASK, PTRS, DOORS, DOOR_HP = 0x477450, 0x477460, 0x479720, 0x4776e0
+    DOOR_N, DOOR_SIZE, HP_ROOM, EE_SIZE = 16, 0x60, 0x40, 0x2000000
+    USE = 0xAB8         # player record: +0 door request, +1 action (picks the sequence), +0x18 door id
+
+    @classmethod
+    def read(cls, ram, room) -> dict | None:
+        mask, ptrs = ram.read(cls.MASK, 16), ram.read(cls.PTRS, 128 * 4)
+        if not mask or not ptrs or len(mask) < 16 or len(ptrs) < 512:
+            return None
+        rows = []
+        for w in range(4):
+            bits = struct.unpack_from("<I", mask, w * 4)[0]
+            for b in range(32):
+                if not bits >> b & 1:
+                    continue
+                slot = w * 32 + b
+                p = struct.unpack_from("<I", ptrs, slot * 4)[0] & 0x1ffffff
+                m = ram.read(p, 64) if p and p + 64 <= cls.EE_SIZE else None
+                if not m or len(m) < 64:
+                    continue
+                f = struct.unpack("<16f", m)
+                if not all(math.isfinite(x) and abs(x) < 1e6 for x in f):
+                    continue
+                rows.append([slot] + [round(x, 4) for x in f[0:3] + f[4:7] + f[8:11]] + [round(x, 1) for x in f[12:15]])
+        doors = []
+        recs = ram.read(cls.DOORS, cls.DOOR_N * cls.DOOR_SIZE)
+        if recs and len(recs) >= cls.DOOR_N * cls.DOOR_SIZE:
+            for d in range(cls.DOOR_N):
+                b = recs[d * cls.DOOR_SIZE:(d + 1) * cls.DOOR_SIZE]
+                if b[1]:
+                    doors.append([d, b[1], b[6], b[7], b[9], struct.unpack_from("<h", b, 0xc)[0]])
+        hp = None
+        if isinstance(room, int) and 0 <= room < 64:
+            raw = ram.read(cls.DOOR_HP + room * cls.HP_ROOM, cls.HP_ROOM)
+            if raw and len(raw) >= cls.HP_ROOM:
+                hp = [[i, v] for i, v in enumerate(struct.unpack("<32h", raw)) if v]
+        return {"r": room, "m": rows, "d": doors, "hp": hp}
+
+    @classmethod
+    def use(cls, ram, rec_addr) -> list | None:
+        """[door request, action, door id] from a player record, or None."""
+        b = ram.read(rec_addr + cls.USE, 0x1c)
+        return [b[0], b[1], b[0x18]] if b and len(b) >= 0x1c else None
+
+
+class RoomStates:
+    """What the level's scripts have switched on and off, as the game itself holds it (12/03, event-states-2).
+
+    DISC, both files, the same code at matching places (_docs/reference/room-states.md, "Live"):
+      loaded room  u16, File 2 0x3137BC / File 1 0x3065AC; its variant u16 right after (0x3137BE / 0x3065AE)
+      model state  one byte per room-model slot of the loaded room, File 2 0x475080 / File 1 0x470930 (block
+                   0x4747E0 / 0x470090 + 0x8A0); slot count u16 at block + 0x872. Bit 0x80 = hidden
+                   (ops 0xB1 set / 0xB0 clear; polarity disc-consistent), bit 0 = the slot is in the frame's
+                   animated set (0x595130), 1 alone = an entity drives it. Slot = the .rdt t1 index, as the pack's
+                   movers carry it.
+      groups       every room: u32 pointer at File 2 0x8058F0 / File 1 0x84E350 + room*0xA4 -> 4 bytes, one per
+                   collision group, 1 = off (0xF1 COLLISION_GROUP_OFF writes 1, 0xF0 writes 0; handlers 0x6D8A90 /
+                   0x6CE9A0). Remembered for rooms nobody is in.
+    Sent as {"r": room, "v": variant, "s": hex state bytes, "g": {room: "hex of 4 bytes"}}. Not yet read on a running
+    game: every value is checked before it goes out, and the guide falls back on the flag rules without it.
+    """
+
+    AT = {2: (0x3137BC, 0x4747E0, 0x8058F0), 1: (0x3065AC, 0x470090, 0x84E350)}
+    ROOMS, REC = 64, 0xA4
+
+    @classmethod
+    def read(cls, ram, file) -> dict | None:
+        at = cls.AT.get(file)
+        if not at:
+            return None
+        rv, blk, grp = at
+        head = ram.read(rv, 4)
+        n = ram.read(blk + 0x872, 2)
+        if not head or len(head) < 4 or not n or len(n) < 2:
+            return None
+        room, var = struct.unpack("<HH", head)
+        count = struct.unpack("<H", n)[0]
+        out = {"r": room, "v": var}
+        if 0 < count <= 128:
+            s = ram.read(blk + 0x8A0, count)
+            if s and len(s) == count:
+                out["s"] = s.hex()
+        tbl = ram.read(grp, cls.ROOMS * cls.REC)
+        g = {}
+        if tbl and len(tbl) == cls.ROOMS * cls.REC:
+            for r in range(cls.ROOMS):
+                p = struct.unpack_from("<I", tbl, r * cls.REC)[0] & 0x1FFFFFF
+                if not p or p + 4 > RoomObjects.EE_SIZE:
+                    continue
+                b = ram.read(p, 4)
+                if b and len(b) == 4 and all(x in (0, 1) for x in b):
+                    g[r] = b.hex()
+        if g:
+            out["g"] = g
+        return out if room < 256 and var < 16 else None
+
+
+class BoundMotion:
+    """The motion the game has bound to a survivor's LEGS while the lower block's id reads 0 (12/02, motion-fidelity).
+
+    DISC (_docs/motion-blend-disc.md, "Tick speed and the bound motion", File 2): a block start resolves (bank, id, group)
+    to a 1-based handle H and writes it to every node of the group (node +0xD4); the block's id field (+0x0E) is written
+    only when H != 0, and some callers start the legs with id 0, which binds category 0 of the selected bank. The skeleton
+    hangs off the record: P = u32[ent+0x34], root = u32[u32[P]], depth-first over child +0xD0 / sibling +0xCC / parent
+    +0xC8 to the first node with u16 +0xC6 == group. The motion header, hdr = u32[u32[0x2A0458] + 16*(H-1)], holds the
+    length at +8 (checked against the block's +0x04 before anything is sent). H maps back to (id, group) through the three
+    banks at ent +0x514 / +0x518 / +0x51C (0x1F48 bytes: u8 first group, u8 stride, u8 kind, u16 handles[2000] at +4,
+    kind 1 u16 idmap[2000] at +0xFA4); the same H sits in several banks, so the answer is the non-zero id it carries.
+    NOT YET SEEN ON A RUNNING GAME (written 12/02 with no emulator open): every step degrades to None, and the length check
+    keeps a wrong walk from being sent."""
+
+    RES = {2: 0x2A0458}                 # File 2 resource table pointer (File 1: not traced)
+    BANKS = (0x51C, 0x518, 0x514)       # the character's own bank first
+    BANK_SIZE, NODES = 0x1F48, 400
+
+    def __init__(self, ram):
+        self.ram = ram
+        self.maps = {}                  # bank address -> {H: [(id, group), ...]}
+        self.read_at = {}
+
+    @staticmethod
+    def _a(v):
+        return v & 0x1FFFFFF if v else 0
+
+    def _first_node(self, root: int, group: int) -> int:
+        n, seen = root, 0
+        while n and seen < self.NODES:
+            seen += 1
+            if self.ram.u16(n + 0xC6) == group:
+                return n
+            c = self._a(self.ram.u32(n + 0xD0))
+            if c:
+                n = c
+                continue
+            while n and n != root:
+                sib = self._a(self.ram.u32(n + 0xCC))
+                if sib:
+                    n = sib
+                    break
+                n = self._a(self.ram.u32(n + 0xC8))
+            else:
+                return 0
+        return 0
+
+    def _bank(self, b: int, now: float) -> dict:
+        if b in self.maps and now - self.read_at.get(b, 0) < 5.0:
+            return self.maps[b]
+        raw = self.ram.read(b, self.BANK_SIZE)
+        out = {}
+        if raw and len(raw) == self.BANK_SIZE:
+            first, stride, kind = raw[0], raw[1] or 1, raw[2]
+            h = struct.unpack_from("<2000H", raw, 4)
+            if kind == 1:
+                idmap = struct.unpack_from("<2000H", raw, 0xFA4)
+                for mid, m in enumerate(idmap):
+                    if m:
+                        for part in range(stride):
+                            i = (m & 0x7FFF) + part
+                            if i < 2000 and h[i]:
+                                out.setdefault(h[i], []).append((mid, first + part))
+            else:
+                for i, hh in enumerate(h):
+                    if hh:
+                        r = i % 200
+                        out.setdefault(hh, []).append((100 * (i // 200) + r // stride, first + r % stride))
+        self.maps[b], self.read_at[b] = out, now
+        return out
+
+    def lower(self, ent: int, rec: bytes, file: int, now: float | None = None) -> int | None:
+        """The id bound to group 0 (LEGS), or None. Only asked while the lower block reads id 0."""
+        res = self.RES.get(file)
+        if not res or len(rec) < 0x520:
+            return None
+        now = time.time() if now is None else now
+        P = self._a(struct.unpack_from("<I", rec, 0x34)[0])
+        q = self._a(self.ram.u32(P)) if P else 0
+        root = self._a(self.ram.u32(q)) if q else 0
+        node = self._first_node(root, 0) if root else 0
+        H = self.ram.u32(node + 0xD4) if node else None
+        if not H:
+            return None
+        tab = self._a(self.ram.u32(res))
+        hdr = self._a(self.ram.u32(tab + 16 * (H - 1))) if tab else 0
+        b = self.ram.read(hdr + 8, 4) if hdr else None
+        length = struct.unpack_from("<f", rec, 0x1E4 + 4)[0]
+        if not b or abs(struct.unpack("<f", b)[0] - length) > 0.6:
+            return None                 # the walk or the table is not what the disc says: send nothing
+        for off in self.BANKS:
+            bk = self._a(struct.unpack_from("<I", rec, off)[0])
+            for mid, g in (self._bank(bk, now).get(H, []) if bk else []):
+                if mid and g == 0:
+                    return mid
+        return None
 
 
 class FastPositions(threading.Thread):
@@ -1327,6 +2056,7 @@ class FastPositions(threading.Thread):
 
     daemon = True
     LOG_EVERY = 5.0
+    FRAMES_AT = {1: 0x48BF78, 2: 0x4912B8}   # the frame counter (game_reader LAYOUT "frames")
 
     def __init__(self, poller, ram=None):
         super().__init__(name="fast-positions")
@@ -1337,6 +2067,7 @@ class FastPositions(threading.Thread):
         self.body = None
         self.sent = 0
         self._cv = threading.Condition()
+        self.bound = BoundMotion(self.ram)   # 12/02: the legs' bound motion under lower id 0
         self._halt = threading.Event()
         self._log_path = None
         self._log_lines = []
@@ -1349,16 +2080,57 @@ class FastPositions(threading.Thread):
             return None
         count = self.ram.u8(L["count"]) or 0
         roster = self.ram.read(L["roster"], count * 0x60) if count else None
-        players = []
+        pool = self.ram.read(P[0], EnemyPositions.SLOTS * P[1])
+        ents = None
+        players, holds = [], []
         for i in range(4):
-            rec = self.ram.read(L["rec"] + i * L["stride"], 0x44)
+            rec = self.ram.read(L["rec"] + i * L["stride"], 0x520)   # 12/02: through the bank pointers (+0x514..+0x51C); was 0x284
             if not rec or rec[2] != 0 or rec[3] != i:
                 continue
-            x, _, z = struct.unpack_from("<fff", rec, 0x38)
+            if len(rec) >= 0x214 and 0 < struct.unpack_from("<H", rec, 0x1E4 + 0x0E)[0] < 100:
+                # 11/25: who holds a grabbed survivor ([slot, roster index]), for the 3D VIEW's held-by table
+                ents = EnemyPositions.entities(pool, file) if ents is None else ents
+                h = EnemyPositions.holder(rec, ents, file)
+                if h is not None:
+                    holds.append([i + 1, h])
+            x, h, z = struct.unpack_from("<fff", rec, 0x38)
             if math.isfinite(x) and math.isfinite(z):
-                players.append([i + 1, round(x, 1), round(z, 1)])
-        return {"e": EnemyPositions.fixes(roster, self.ram.read(P[0], EnemyPositions.SLOTS * P[1]), file),
-                "p": players}
+                # height, then (2026-11-22, the guide's 3D map) facing and the motion blocks with their loop
+                # starts, so a figure plays the game's own motion at the stream's rate; readers that index
+                # [1] and [2] are unchanged, and height stays at [3] (null when unreadable)
+                row = [i + 1, round(x, 1), round(z, 1), round(h, 1) if math.isfinite(h) else None]
+                if len(rec) >= 0x214:
+                    # 12/01 (motion-fidelity): + blocks 2-4 (FACE, L HAND, R HAND; [] when unused) + the blend state
+                    row += [struct.unpack_from("<H", rec, 0x92)[0], EnemyPositions.motion(rec) + EnemyPositions.loops(rec)
+                            + [EnemyPositions.extra(rec) if len(rec) >= 0x284 else [], EnemyPositions.blend(rec),
+                               EnemyPositions.lengths(rec),      # 12/02: + block lengths
+                               # 12/02 late: + the motion bound to the legs while the lower id reads 0 (BoundMotion), else 0
+                               (self.bound.lower(L["rec"] + i * L["stride"], rec, file) or 0)
+                               if struct.unpack_from("<H", rec, 0x1E4 + 0x0E)[0] == 0 else 0]]
+                    # 11/25: File 2's door use ([request, action, door id], +0xAB8), so the guide knows which door
+                    if file == 2:
+                        row.append(RoomObjects.use(self.ram, L["rec"] + i * L["stride"]))
+                players.append(row)
+        out = {"e": EnemyPositions.fixes(roster, pool, file), "p": players}
+        # 12/02 (motion-fidelity): the game's own frame counter at this read, so a sample is timed on the game's clock
+        # rather than on its arrival (the stamp jitters by about 0.6 motion frames; _docs/motion-fidelity.md gap 5)
+        fa = self.FRAMES_AT.get(file)
+        gf = self.ram.u32(fa) if fa and hasattr(self.ram, "u32") else None
+        if gf is not None:
+            out["gf"] = gf
+        if holds:
+            out["h"] = holds
+        # 11/25: scenario NPCs (the cop), for the 3D VIEW once it draws them; logged with the stream
+        npcs = NpcPositions.rows(NpcPositions.read_pool(self.ram, file), file)
+        if npcs:
+            out["n"] = npcs
+        if file == 2:
+            # 11/25: what moves in the loaded room (doors, boxes, drawers), for the guide's 3D VIEW
+            ps = snap.get("players") or []
+            o = RoomObjects.read(self.ram, ps[0].get("roomID") if ps else None)
+            if o is not None:
+                out["o"] = o
+        return out
 
     def join_stream(self, n: int):
         with self._cv:
@@ -1498,12 +2270,32 @@ class Recorder:
                "roster": self._pack(self.ram.read(L["roster"], count * 0x60)) if count else None,
                "masters": self._pack(self.ram.read(L["master"], 0x100)),
                "entities": snap.get("entities"), "doors": snap.get("doors"), "bossDoor": snap.get("bossDoor"),
+               "camera": snap.get("camera"),   # 11/30, the game camera in use (game_camera)
                "killedzombies": game.get("killedzombies"), "fighttime2": game.get("fighttime2"),
                # Desperate Times' gas: without these a replay cannot tint the map
-               "gasflag": game.get("gasflag"), "gasrandom": game.get("gasrandom")}
+               "gasflag": game.get("gasflag"), "gasrandom": game.get("gasrandom"),
+               # 12/02: the scenario flag bank (game_reader.SCN_FLAGS), so a replay can open item gates
+               "flags": game.get("flags"),
+               # 12/03: the game's own room states (RoomStates): loaded room's model bytes, every room's groups
+               "roomStates": snap.get("roomStates"),
+               # 11/25: the raw NPC pool (NpcPositions), so a wrong decode can be fixed from the bytes
+               "npcPool": self._pack(NpcPositions.read_pool(self.ram, game.get("currentFile")))}
+        # 11/29: the enemy group bits (ENEMY_GROUP_BIT_SET/CLEAR, 256 bits), File 2; 12/08 File 1 too (0x48bbc0).
+        # EnemyGates reads them live and a replay from here
+        gb = EnemyGates.GROUP_BITS.get(game.get("currentFile"))
+        if gb:
+            row["egroups"] = self._pack(self.ram.read(gb, 32))
         if game.get("currentFile") == 2:
             base, n, size = VirusEstimator.POOL
             row["pool"] = self._pack(self.ram.read(base, n * size))
+            # 11/25, room objects (RoomObjects): the raw door records, override mask and pointers, and the
+            # door HP of every room, so a replay can rebuild doors, boxes and drawers, and a wrong decode
+            # can be corrected from the bytes
+            row["doorRecs"] = self._pack(self.ram.read(RoomObjects.DOORS, RoomObjects.DOOR_N * RoomObjects.DOOR_SIZE))
+            row["override"] = self._pack(self.ram.read(RoomObjects.MASK, 16 + 128 * 4))
+            row["doorHP"] = self._pack(self.ram.read(RoomObjects.DOOR_HP, 64 * RoomObjects.HP_ROOM))
+            ps = snap.get("players") or []
+            row["objects"] = RoomObjects.read(self.ram, ps[0].get("roomID") if ps else None)
         if not any(row["rec"]):
             return                                          # no emulator to read: nothing worth a line
         with gzip.open(self.path, "ab") as f:
@@ -1539,6 +2331,27 @@ def enemy_names() -> dict[int, str]:
         for k, v in EnemyPositions.BOSSES.items():
             _ENEMY_NAMES.setdefault(k, v)
     return _ENEMY_NAMES
+
+
+def fill_players(snap: dict, ours: dict):
+    """Facing and motion onto the DLL's player rows from our own read (2026-11-22).
+
+    The tracker DLL's players carry no facing or motion blocks (the 11/22 shadow log shows no player motion
+    difference while the game's frames move, so the DLL has no such field), and in dll+shadow mode the DLL's
+    snapshot is the one published: the guide's 3D map drew every survivor on a guessed idle / walk / run."""
+    mine = {p.get("slot"): p for p in ours.get("players") or [] if p}
+    for p in snap.get("players") or []:
+        o = mine.get(p.get("slot")) if p else None
+        if o:
+            for k in ("facing", "motion", "motionLoop", "motionBlend", "motionLen", "wflag", "wact"):   # 12/01: + motionBlend
+                if p.get(k) is None and o.get(k) is not None:
+                    p[k] = o[k]
+    # 12/06: the scenario flag bank too. Only our reader has it (game_reader SCN_FLAGS), so in
+    # dll+shadow mode the 12/05 night published no game.flags at all and the guide's item gates
+    # (v15.44) and flag-driven room states (v15.46) never opened live.
+    g, og = snap.get("game"), ours.get("game") or {}
+    if isinstance(g, dict) and g.get("flags") is None and og.get("flags") is not None:
+        g["flags"] = og["flags"]
 
 
 class ShadowLog:
@@ -1617,6 +2430,7 @@ class Poller(threading.Thread):
         self.note = ""
         self.virus = VirusEstimator()
         self.enemy_pos = EnemyPositions(self.virus.ram)
+        self.items = item_ledger.ItemLedger()      # who took what, and where it was put down
         self.recorder = Recorder(self.virus.ram, on=record)
         self.fast = FastPositions(self)
 
@@ -1682,12 +2496,20 @@ class Poller(threading.Thread):
                 snap["reader"] = self.using
                 if second is not None:
                     try:
-                        self.shadow.feed(snap, second.snap())
+                        ours = second.snap()
+                        self.shadow.feed(snap, ours)
+                        fill_players(snap, ours)
                     except Exception:               # noqa: BLE001 - a comparison must never cost the snapshot
                         pass
                 # a state that says the emulator went away -> re-init next tick
                 if snap.get("state") in ("no-emulator", "not-outbreak"):
                     inited = False
+                # the item ledger first: the virus estimate asks it whether an item that left a
+                # teammate's inventory was put down or handed over rather than used (11/29)
+                try:
+                    self.items.feed(snap)
+                except Exception:                   # noqa: BLE001 - nor the item ledger
+                    pass
                 try:
                     virus.feed(snap)
                 except Exception:                   # noqa: BLE001 - an estimate must never cost the snapshot
@@ -1711,6 +2533,50 @@ class Poller(threading.Thread):
 # the replay -- how you test this without the game
 # --------------------------------------------------------------------------
 
+# 2026-11-29: player record offset of the equipped item instance; its attack id sits 0x2C on
+EQUIPPED_AT = {2: 0xC8C, 1: 0xC7C}
+# attack id (item definition +0x0F) -> item id, every scenario on both discs (extracted_data/combat/
+# item-defs.json; 32 is also David's folding knife 407, the same knife)
+HELD_ITEM = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5, 7: 400, 8: 7, 9: 8, 11: 10, 12: 11, 13: 12, 14: 13, 15: 14,
+             20: 20, 22: 23, 23: 24, 24: 25, 26: 27, 27: 28, 28: 29, 29: 114, 30: 31, 31: 100, 32: 101,
+             33: 102, 34: 103, 35: 104, 36: 105, 37: 106, 38: 107, 40: 109, 41: 110, 42: 111, 43: 112,
+             44: 113, 50: 408, 51: 401, 52: 309, 53: 115, 54: 116, 55: 117, 56: 118, 59: 157, 60: 158,
+             61: 159, 62: 119, 63: 32, 64: 30, 65: 15, 66: 16, 67: 17, 68: 18, 69: 108, 70: 19}
+
+
+# 2026-11-30, the guide's 3D VIEW weapon effects: the upper-body motions that start one shot or swing. Each is a
+# one-shot motion that restarts per shot (11/28 End of the Road stream at 15 Hz, against Nyx's HP drops in the rec:
+# Handgun 371 at 38:58 -> 4520 to 4352, Grenade Launcher 466 at 50:52 and 50:59 -> 350 each). Recording-observed,
+# since disc-confirmed (11/30, _docs/weapon-effects-disc.md): the fire handler 0x64E090 starts the weapon's fire motion at
+# frame 0 on the tick of the shot (SMG and Assault Rifle: one of 427 / 940 / 941 at random per shot; 461 is the Hunting Rifle).
+# The aim holds (373, 411, 426, 465, 936) and raises (370, 410, 425, 464, 935) are left out.
+FIRE_MOTIONS = {371, 904, 412, 427, 940, 941, 461, 466, 475, 937}
+SWING_MOTIONS = {275, 276, 279, 302, 303, 596, 598, 602, 603, 604}
+
+
+def shot_starts(rows) -> list:
+    """[(t, slot, motion)] for every start of a fire or swing motion in pos rows ({t, p: [[slot, x, z, h, face,
+    motion block, ...]]}): a new id, or the same id's frame going back. Two starts within 0.1 s are one (an
+    automatic fires every 4 ticks, 0.133 s, DISC: _docs/weapon-effects-disc.md)."""
+    out, last = [], {}
+    for r in rows:
+        for q in r.get("p") or []:
+            m = q[5] if len(q) > 5 else None
+            if not m or m[2] is None:
+                continue
+            slot, up, fr = q[0], m[2], m[3] or 0.0
+            prev = last.get(slot)
+            last[slot] = (up, fr)
+            if up not in FIRE_MOTIONS and up not in SWING_MOTIONS:
+                continue
+            if prev and prev[0] == up and fr >= prev[1] - 0.5:
+                continue
+            if out and any(o[1] == slot and r["t"] - o[0] < 0.1 for o in out[-4:]):
+                continue
+            out.append((r["t"], slot, up))
+    return out
+
+
 class RecReplay:
     """Stand-in for Poller: plays back a real recorded run, enemies and all.
 
@@ -1725,12 +2591,18 @@ class RecReplay:
     Every snapshot carries replay: true, so the guide prints REPLAY.
     """
 
-    def __init__(self, path: Path, speed: float = 1.0, start: float = 0.0):
+    def __init__(self, path: Path, speed: float = 1.0, start: float = 0.0, loop: bool = True):
         self.path, self.speed, self.skip = path, max(0.1, speed), max(0.0, start)
         self.polls = 0
         self.t0 = time.time()
+        # The clock: `base` seconds into the run at wall time `anchor`, moving at
+        # `speed` unless paused. --review drives it (pause, seek, speed) and
+        # stops at the end instead of looping; plain --replay-rec still loops.
+        self.loop, self.paused = loop, False
+        self.base, self.anchor = self.skip, self.t0
         self.lines, self.times = [], []
         gas = GasBackfill.for_rec(path)
+        gates = EnemyGates()                            # in order, so a cleared group is dated as it was live
         with gzip.open(path, "rt", encoding="utf-8") as f:
             try:
                 for line in f:
@@ -1738,7 +2610,7 @@ class RecReplay:
                     if gas and r.get("gasflag") is None:
                         r["gasflag"], r["gasrandom"] = gas.at(r["t"])
                     self.times.append(r["t"])
-                    self.lines.append(json.dumps(self._snap(r), separators=(",", ":")).encode("utf-8"))
+                    self.lines.append(json.dumps(self._snap(r, gates), separators=(",", ":")).encode("utf-8"))
             except (EOFError, OSError, json.JSONDecodeError):
                 pass                                    # a run cut off mid-line is still a run
         if not self.lines:
@@ -1748,13 +2620,59 @@ class RecReplay:
         if gas:
             self.note += f", gas from {gas.source}"
         pos = path.with_name(path.name.replace("rec-", "pos-", 1))
-        self.fast = PosReplay(pos, self.at) if pos.is_file() else None
+        self.fast = PosReplay(pos, self.at, path) if pos.is_file() else None
+        self.hits = self._hit_times(self.fast.shots) if self.fast else {}
         if self.fast:
             self.note += f", {len(self.fast.times)} stream messages"
+            if self.hits:
+                self.note += f", {sum(len(v) for v in self.hits.values())} enemy hits timed to shots"
+            if self.fast.backfilled:
+                self.note += f", {self.fast.backfilled} with the grabber from the rec"
+        # the item table is not in a rec file; a watch file running beside it has it
+        try:
+            self.itemsrc = item_ledger.WatchItems.for_rec(path, self.times[0], self.times[-1])
+        except Exception:                           # noqa: BLE001 - a replay without items is still a replay
+            self.itemsrc = None
+        if self.itemsrc:
+            self.note += f", items from {self.itemsrc.path.name}"
 
     @staticmethod
     def _blob(b: str | None) -> bytes | None:
         return zlib.decompress(base64.b64decode(b)) if b else None
+
+    def _hit_times(self, shots: list) -> dict:
+        """{line index: {enemy slot: (hp before, [(t, hp after, shooter slot)])}}.
+
+        2026-11-30, for the 3D VIEW's hit effects. A rec line comes about once a second and the replay serves the
+        next line early, so an enemy's HP used to drop up to a second before the shot that took it. Here each drop
+        between two lines is split over the fire and swing starts (shot_starts) of the players in the enemy's room
+        in that span, an equal share per shot, so the bar falls, and the guide draws the hit, on the shot. A drop
+        with no shot in the span (a fall, an explosion, the network) keeps the line's time. INFERRED split: the
+        rec only has the total; per-shot damage is not recorded."""
+        if not shots:
+            return {}
+        st = [s[0] for s in shots]
+        out, prev = {}, None
+        for i, raw in enumerate(self.lines):
+            d = json.loads(raw)
+            hp = {e["slot"]: (e.get("liveHP", e.get("HP")), e.get("roomID")) for e in d.get("enemies") or []}
+            rooms = {p["slot"]: p.get("roomID") for p in d.get("players") or []}
+            if prev is not None:
+                a, b = self.times[i - 1], self.times[i]
+                lo, hi = bisect.bisect_right(st, a), bisect.bisect_right(st, b)
+                for slot, (h, room) in hp.items():
+                    h0 = prev.get(slot, (None, None))[0]
+                    if h is None or h0 is None or not h < h0 or h0 <= 0 or h0 >= 0x8000:
+                        continue
+                    mine = [s for s in shots[lo:hi] if rooms.get(s[1]) == room or room is None]
+                    if not mine:
+                        continue
+                    n = len(mine)
+                    steps = [(t, round(h0 - (h0 - h) * (k + 1) / n), who) for k, (t, who, _) in enumerate(mine)]
+                    steps[-1] = (steps[-1][0], h, steps[-1][2])
+                    out.setdefault(i, {})[slot] = (h0, steps)
+            prev = hp
+        return out
 
     @staticmethod
     def _max_hp(roster: bytes | None, slot: int, hp: int) -> int:
@@ -1763,7 +2681,7 @@ class RecReplay:
         return struct.unpack_from("<H", roster, at)[0] if roster and at + 2 <= len(roster) else hp
 
     @classmethod
-    def _snap(cls, r: dict) -> dict:
+    def _snap(cls, r: dict, gates: "EnemyGates | None" = None) -> dict:
         file = r.get("file")
         L = VirusEstimator.LAYOUT.get(file) or {}
         roster = cls._blob(r.get("roster"))
@@ -1773,15 +2691,46 @@ class RecReplay:
                      enabled=True, inGame=True)
             rec = cls._blob((r.get("rec") or [None] * 4)[slot - 1])
             if rec and rec[2] == 0 and rec[3] == slot - 1:
-                p["positionX"], _, p["positionY"] = struct.unpack_from("<fff", rec, 0x38)
+                p["positionX"], p["positionHeight"], p["positionY"] = struct.unpack_from("<fff", rec, 0x38)
                 p["maxHP"] = struct.unpack_from("<h", rec, L["hp"] + 2)[0]
+                # 2026-11-21, for the guide's 3D map: facing (+0x92, as an enemy entity's) and the
+                # record's motion blocks, the same reads build_replays.py makes
+                if len(rec) > 0x224:
+                    p["facing"] = struct.unpack_from("<H", rec, 0x92)[0]
+                    p["motion"] = EnemyPositions.motion(rec)
+                    p["motionLoop"] = EnemyPositions.loops(rec)
+                    p["motionBlend"] = EnemyPositions.blend(rec)     # 12/01 (motion-fidelity)
+                    p["motionLen"] = EnemyPositions.lengths(rec)     # 12/02
+                # 2026-11-29, the held weapon for the guide's 3D view: the equipped instance (+0xC8C File 2,
+                # +0xC7C File 1) and, 0x2C on, the equipped item's attack id (item definition +0x0F); a rec
+                # has no item-instance table, so the attack id names the item (HELD_ITEM). Matched the
+                # watch file's decoded inventory 13 of 13 on the 11/28 End of the Road run.
+                eq_at = EQUIPPED_AT.get(file)
+                if eq_at and len(rec) > eq_at + 0x2E:
+                    p["equipped"] = rec[eq_at]
+                    atk = struct.unpack_from("<H", rec, eq_at + 0x2C)[0]
+                    p["held"] = HELD_ITEM.get(atk) if rec[eq_at] else None
+                # 2026-12-01, the guide's gun parts: +0xBBC (File 1 +0xBA4) bit 0x100000, motion 403's event condition
+                # (game_reader.py "wflag"); the rec line's record, so as fresh as the line (about 1 Hz, faster in fights)
+                f2 = VirusEstimator.LAYOUT.get(file, {}).get("flags2")
+                if f2 and len(rec) > f2 + 4:
+                    p["wflag"] = bool(struct.unpack_from("<I", rec, f2)[0] & 0x100000)
+                # 2026-12-01, the Rocket Launcher's aimed pose: the action byte (+0x54B, File 1 +0x54F). 0x80 in the weapon
+                # state; with a class-12 weapon the attach uses a fixed pose (DISC, _docs/held-weapons.md). 11/28 rec:
+                # 0x80 through Alyssa's whole aim and fire, 2664.7 to 2669.8 s.
+                act = VirusEstimator.LAYOUT.get(file, {}).get("act")
+                if act and len(rec) > act:
+                    p["wact"] = rec[act]
             players.append(p)
         snap = {"state": "in-game", "replay": True,
                 "game": {"currentFile": file, "scenario": r.get("scenario"),
                          "difficulty": r.get("difficulty"), "frames": r.get("frames"),
                          "killedzombies": r.get("killedzombies"), "fighttime2": r.get("fighttime2"),
-                         "gasflag": r.get("gasflag"), "gasrandom": r.get("gasrandom")},
+                         "gasflag": r.get("gasflag"), "gasrandom": r.get("gasrandom"),
+                         "flags": r.get("flags")},   # 12/02; older recordings have none
                 "players": players, "items": [], "roomItems": [], "doors": r.get("doors"), "bossDoor": r.get("bossDoor"),
+                "camera": r.get("camera"),
+                "roomStates": r.get("roomStates"),     # 12/03 (RoomStates); older recordings have none
                 "enemies": [dict(slot=s, nameID=n, HP=hp, maxHP=cls._max_hp(roster, s, hp), roomID=room)
                             for s, n, hp, room in r.get("enemies") or []]}
         EnemyPositions.apply(snap, roster, None, file)
@@ -1791,26 +2740,94 @@ class RecReplay:
             for q in ents:
                 live.setdefault(q[1], q)
             for e in snap["enemies"]:
-                q = live.get((e.get("slot") or 0) - 1)
+                i = (e.get("slot") or 0) - 1
+                q = live.get(i)
+                if q and roster and 0 <= i < len(roster) // 0x60 \
+                        and EnemyPositions.parked(roster[i * 0x60:(i + 1) * 0x60], q):
+                    q = None                            # 12/08: a parked copy; the row stands
                 if q:
                     e.update(x=q[2], y=q[3], z=q[4], facing=q[5], posRoom=q[6], src="e")
                     EnemyPositions.live_hp(e, q)
+                    if len(q) > 13 and q[10] is not None:
+                        e["motion"] = q[10:14]          # rows from 2026-11-19 on
+                        if len(q) > 15:
+                            e["motionLoop"] = q[14:16]  # rows from 2026-11-22 on
+                        if len(q) > 16 and q[16]:
+                            e["motionX"] = q[16]        # rows from 2026-11-29 on (blocks 2-7)
+                        if len(q) > 17 and q[17]:
+                            e["hitKind"] = q[17]       # rows from 2026-11-30 on: [kind, level, part]
+                        if len(q) > 18 and q[18] is not None:
+                            e["open"] = q[18]          # rows from 2026-11-30 on: Nyx's core opening
+                        if len(q) > 19 and q[19]:
+                            e["hitAt"] = q[19]         # rows from 2026-11-30 (game-effects) on: hit point + direction
+                        if len(q) > 20 and q[20]:
+                            e["motionBlend"] = q[20]   # rows from 2026-12-01 (motion-fidelity) on: blend state
+        if gates is not None:
+            # after the join: a built enemy is never group-hidden. 12/08: the recorded group set where the line has one
+            gates.mark(snap, roster, cls._blob(r.get("egroups")))
         return snap
 
     def start(self):
-        self.t0 = time.time()
+        self.t0 = self.anchor = time.time()
 
     def stop(self):
         pass
 
+    def pos(self) -> float:
+        """Seconds into the run."""
+        p = self.base + (0.0 if self.paused else (time.time() - self.anchor) * self.speed)
+        if self.loop:
+            return p % self.span
+        if p >= self.span:                  # the end: hold the last frame, paused
+            self.base, self.anchor, self.paused = self.span, time.time(), True
+            return self.span
+        return max(0.0, p)
+
+    def set_clock(self, pos=None, speed=None, paused=None):
+        """Seek, change speed, pause or play. Pressing play at the end restarts."""
+        cur = self.pos()
+        if pos is not None:
+            cur = min(max(0.0, float(pos)), self.span)
+        if speed is not None:
+            self.speed = min(32.0, max(0.1, float(speed)))
+        if paused is not None:
+            self.paused = bool(paused)
+            if not self.paused and cur >= self.span:
+                cur = 0.0
+        self.base, self.anchor = cur, time.time()
+
     def at(self) -> float:
         """Where playback is, in the recording's own time."""
-        return self.times[0] + (self.skip + (time.time() - self.t0) * self.speed) % self.span
+        return self.times[0] + self.pos()
 
     @property
     def snapshot(self) -> dict:
         self.polls += 1
-        d = json.loads(self.lines[min(bisect.bisect_left(self.times, self.at()), len(self.lines) - 1)])
+        i = min(bisect.bisect_left(self.times, self.at()), len(self.lines) - 1)
+        d = json.loads(self.lines[i])
+        fix = self.hits.get(i)
+        if fix:                                         # 11/30: HP falls on the shot, not on the next line
+            at = self.at()
+            for e in d.get("enemies") or []:
+                f = fix.get(e.get("slot"))
+                if not f:
+                    continue
+                hp, who = f[0], None
+                for t, h, s in f[1]:
+                    if at >= t:
+                        hp, who = h, s
+                for k in ("liveHP", "HP"):
+                    if e.get(k) == f[1][-1][1]:     # only a field that carries this drop (roster HP can lag)
+                        e[k] = hp
+                if who is not None:
+                    e["hitBy"] = who
+        if self.itemsrc:
+            it = self.itemsrc.at(self.at())
+            if it:
+                d.update(it)
+            inv = self.itemsrc.players_at(self.at())
+            for p in d.get("players") or []:
+                p.update(inv.get(str(p.get("slot"))) or {})
         d["t"] = time.time()
         d["polls"] = self.polls
         if self.fast:
@@ -1881,19 +2898,115 @@ class GasBackfill:
 class PosReplay:
     """FastPositions' place in a --replay-rec: the recorded stream, on RecReplay's clock."""
 
-    def __init__(self, path: Path, clock):
+    def __init__(self, path: Path, clock, rec: Path | None = None):
         self.clock = clock
-        self.times, self.bodies = [], []
+        self.times, self.bodies, self.rows_p = [], [], []
         self.viewers = self.sent = 0
+        holds = self._holds(rec) if rec else []
+        npch = self._npc_held(rec) if rec else []      # 12/02 (npcs): streams logged before NPC rows carried it
+        npch_t = [h[0] for h in npch]
+        hold_t = [h[0] for h in holds]
         with gzip.open(path, "rt", encoding="utf-8") as f:
             try:
                 for line in f:
                     r = json.loads(line)
                     self.times.append(r["t"])
-                    self.bodies.append(json.dumps({"e": r["e"], "p": r["p"]},
-                                                  separators=(",", ":")).encode("utf-8"))
+                    self.rows_p.append({"t": r["t"], "p": r.get("p")})
+                    # everything the live stream sent (11/25: "o" room objects, "h" holds), not just e and p
+                    m = {k: v for k, v in r.items() if k not in ("t", "frames", "rooms")}
+                    if npch and m.get("n"):
+                        self._npc_held_at(m["n"], r["t"], npch, npch_t)
+                    if "h" not in m and holds:
+                        m.update(self._hold_at(r, holds, hold_t))
+                    self.bodies.append(json.dumps(m, separators=(",", ":")).encode("utf-8"))
             except (EOFError, OSError, json.JSONDecodeError):
                 pass                                    # a run cut off mid-line is still a run
+        # Two writers can interleave a few rows; bisect needs them in time order.
+        order = sorted(range(len(self.times)), key=self.times.__getitem__)
+        self.rows_p.sort(key=lambda r: r["t"])
+        self.shots = shot_starts(self.rows_p)       # 11/30: for RecReplay's hit timing
+        self.rows_p = None
+        self.backfilled = sum(1 for b in self.bodies if b'"h":' in b) if holds else 0
+
+    @staticmethod
+    def _npc_held(rec: Path) -> list:
+        """[(t, {slot: held item})] from a rec file's raw NPC pool (npcPool, 11/25 on), for pos rows logged before the
+        NPC rows carried the held item (12/02)."""
+        out = []
+        try:
+            with gzip.open(rec, "rt", encoding="utf-8") as f:
+                for line in f:
+                    r = json.loads(line)
+                    if not r.get("npcPool"):
+                        continue
+                    pool, file = RecReplay._blob(r["npcPool"]), r.get("file")
+                    P = NpcPositions.POOL.get(file)
+                    if not pool or not P:
+                        continue
+                    out.append((r["t"], {n: NpcPositions.held(pool, n * P[1], file) for n in range(NpcPositions.SLOTS)
+                                         if (n + 1) * P[1] <= len(pool) and pool[n * P[1]] and pool[n * P[1] + 2] == 1}))
+        except (EOFError, OSError, json.JSONDecodeError, zlib.error):
+            pass
+        out.sort(key=lambda h: h[0])
+        return out
+
+    @staticmethod
+    def _npc_held_at(rows: list, t: float, npch: list, npch_t: list, near: float = 3.0):
+        """Give each NPC row without a held item (index 11) the one of the closest rec line within `near` seconds."""
+        at = bisect.bisect_left(npch_t, t)
+        cand = [j for j in (at - 1, at) if 0 <= j < len(npch) and abs(npch[j][0] - t) <= near]
+        if not cand:
+            return
+        got = npch[min(cand, key=lambda j: abs(npch[j][0] - t))][1]
+        for q in rows:
+            if len(q) == 11 and q[0] in got:
+                q.append(got[q[0]])
+
+    @staticmethod
+    def _holds(rec: Path) -> list:
+        """[(t, {slot: roster index})] from a rec file's raw player records, for streams logged
+        before the bridge sent "h". Rec lines come every poll for 3 s after a health change, so a
+        grab (which always hurts) is well covered."""
+        out = []
+        try:
+            with gzip.open(rec, "rt", encoding="utf-8") as f:
+                for line in f:
+                    r = json.loads(line)
+                    ents = r.get("entities")
+                    if not ents or not r.get("rec"):
+                        continue
+                    got = {}
+                    for i, b in enumerate(r["rec"]):
+                        raw = RecReplay._blob(b)
+                        h = EnemyPositions.holder(raw, ents, r.get("file"))
+                        if h is not None:
+                            got[i + 1] = h
+                    if got:
+                        out.append((r["t"], got))
+        except (EOFError, OSError, json.JSONDecodeError, zlib.error):
+            pass                                        # a run cut off mid-line keeps what it has
+        out.sort(key=lambda h: h[0])
+        return out
+
+    @staticmethod
+    def _hold_at(r: dict, holds: list, hold_t: list, near: float = 1.5) -> dict:
+        """{"h": [[slot, roster index]]} for the held survivors of pos row r, from the closest rec line."""
+        got = []
+        for q in r.get("p") or []:
+            m = q[5] if len(q) > 5 else None
+            if not m or m[0] is None or not 0 < m[0] < 100:
+                continue
+            at = bisect.bisect_left(hold_t, r["t"])
+            best = None
+            for j in (at - 1, at):
+                if 0 <= j < len(holds) and q[0] in holds[j][1] and abs(holds[j][0] - r["t"]) <= near:
+                    if best is None or abs(holds[j][0] - r["t"]) < abs(holds[best][0] - r["t"]):
+                        best = j
+            if best is not None:
+                got.append([q[0], holds[best][1][q[0]]])
+        return {"h": got} if got else {}
+        self.times = [self.times[i] for i in order]
+        self.bodies = [self.bodies[i] for i in order]
 
     def join_stream(self, n: int):
         self.viewers += n
@@ -1901,10 +3014,15 @@ class PosReplay:
     def wait(self, seen: int, timeout: float) -> tuple[int, bytes | None]:
         """As FastPositions.wait; `seen` is a position in the file, and goes back on a loop."""
         end = time.time() + timeout
+        owner = getattr(self.clock, "__self__", None)
         while True:
             at = bisect.bisect_right(self.times, self.clock())
             if at and at != seen:
                 self.sent += 1
+                return at, self.bodies[at - 1]
+            # Paused under --review: keep the last frame fresh, or the guide
+            # decides the stream died and drops back to the 1 Hz positions.
+            if at and owner is not None and owner.paused and time.time() >= end - timeout + 0.4:
                 return at, self.bodies[at - 1]
             if time.time() >= end:
                 return seen, None
@@ -2119,6 +3237,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     guide: Path | None
     pinned = False          # --guide was given: honour it, never re-resolve
     served = 0              # guide pages handed out -- proves a browser connected
+    review = None           # review.Review under --review, else None
+    pack3d = None           # pack3d.Pack3D: the 3D pack built from the player's ISO (the exe, or --pack3d)
 
     def log_message(self, fmt, *a):                 # quiet; the console is for the player
         pass
@@ -2144,6 +3264,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
+        # as /live.json: pages opened from disk (the 3D collision map) read this cross-origin
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         # Nagle would hold each small message for the last one's ACK
         self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -2165,6 +3287,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
         try:
+            if Handler.review is not None and (path == "/review" or path.startswith("/review/")):
+                return Handler.review.handle(self, path)
             if path in ("/", "/guide", "/index.html"):
                 return self._guide()
             if path == "/live.json":
@@ -2174,6 +3298,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # the stream overlay is opened from disk (file://) and
                     # reads this cross-origin; without the header it gets nothing
                     extra={"Access-Control-Allow-Origin": "*"})
+            if path == "/stream" or path.startswith("/stream/"):
+                return self._overlay(path[len("/stream"):].lstrip("/"))
+            if path.startswith("/wiremap/"):
+                return self._wiremap(path[len("/wiremap/"):])
             if path == "/pos" and getattr(self.poller, "fast", None):
                 return self._stream(self.poller.fast)
             if path == "/virus/set":
@@ -2209,6 +3337,70 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return                                   # browser navigated away mid-send
         self.send_error(404, "no such thing here")
+
+    def _overlay(self, rel: str):
+        """The Stream Overlay folder, read-only, at /stream/<file>.
+
+        OBS 33 (CEF 150, 2026-11-20) blocks a page opened from disk from
+        fetching 127.0.0.1: its origin is "http://absolute", a non-secure
+        public context, and loopback is more private, so Private Network
+        Access refuses it outright and no header can fix that. Served from
+        here, the overlay is on loopback itself and /live.json is allowed.
+        """
+        import mimetypes
+        from urllib.parse import unquote
+        frozen = getattr(sys, "frozen", False)
+        base = (Path(sys.executable).resolve().parent if frozen
+                else Path(__file__).resolve().parent.parent.parent) / "Stream Overlay"
+        base = base.resolve()
+        if not rel:
+            if not base.is_dir():
+                return self.send_error(404, "no Stream Overlay folder next to the bridge")
+            names = sorted(p.name for p in base.glob("*.html"))
+            links = "".join(f"<li><a href='/stream/{n}'>{n}</a></li>" for n in names)
+            return self._send(f"<ul>{links}</ul>".encode("utf-8"), "text/html; charset=utf-8")
+        f = (base / unquote(rel)).resolve()
+        if base not in f.parents or not f.is_file():
+            return self.send_error(404, "no such file in Stream Overlay")
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        self._send(f.read_bytes(), ctype, cache="no-cache")
+
+    def _wiremap(self, rel: str):
+        """The 3D map's pack, read-only, at /wiremap/<file>, for the guide's 3D map view (2026-11-21).
+        The guide offers its 3D switch only when /wiremap/index.js answers.
+
+        `py bridge.py`: the research pack, _reference/collision/pack (build_wire_map.py).
+        The packaged exe (and `py bridge.py --pack3d`): the pack pack3d.py builds from the player's
+        own ISO into %LOCALAPPDATA% (12/09, distribution plan task 5), plus
+            /wiremap/status.json   the build's progress (the guide's 3D tab and the pick page poll it)
+            /wiremap/pick          a page to point the bridge at an .iso; ?path=... uses one (this PC only)"""
+        from urllib.parse import unquote, parse_qs
+        P = Handler.pack3d
+        if P is not None:
+            if rel == "status.json":
+                return self._send(json.dumps(P.status()).encode("utf-8"), "application/json; charset=utf-8")
+            if rel == "pick":
+                q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                if q.get("path"):
+                    if self.client_address[0] not in ("127.0.0.1", "::1"):
+                        return self.send_error(403, "pick the disc on the PC running the bridge")
+                    P.use(q["path"])
+                    return self._send(json.dumps(P.status()).encode("utf-8"), "application/json; charset=utf-8")
+                import pack3d
+                return self._send(pack3d.PICK_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            base = (P.cache / "pack").resolve()
+        else:
+            base = (Path(__file__).resolve().parent.parent.parent / "_reference" / "collision" / "pack").resolve()
+        f = (base / unquote(rel)).resolve()
+        # .png: the room models' textures (pack/rm/<sc>/t/, guide v15.07's ROOMS look, 2026-11-22)
+        kind = {".js": "application/javascript; charset=utf-8", ".png": "image/png"}.get(f.suffix)
+        if (P is None and getattr(sys, "frozen", False)) or base not in f.parents or not f.is_file() or not kind:
+            if P is not None and rel.startswith("rm/"):     # a level's textured rooms are not built yet: theirs next
+                P.want_rooms(rel.split("/")[1])
+            return self.send_error(404, "no 3D map pack here")
+        self._send(f.read_bytes(), kind, cache="max-age=3600")
 
     def _guide(self):
         # Re-resolve on every page load. The read-me promises a newer guide can
@@ -2274,6 +3466,41 @@ def bind(host: str, port: int, tries: int = 12) -> tuple[Server, int]:
 
 # --------------------------------------------------------------------------
 
+def start_pack3d(isos, dev=False):
+    """The guide's 3D map from the player's own ISO (pack3d.py, 12/09): find the discs, build the pack in a child
+    process if it is missing or stale, and say how it goes on the console, a line per step."""
+    import pack3d
+    cache = os.environ.get("OB_PACK3D_CACHE")          # tests: a throwaway folder instead of %LOCALAPPDATA%
+    P = Handler.pack3d = pack3d.Pack3D(Path(cache) if cache else data_dir() / ("3d-pack-dev" if dev else "3d-pack"), isos)
+
+    def run():
+        P.start()
+        last = None
+        while True:
+            time.sleep(2)
+            s = P.status()
+            line = P.banner()
+            if s.get("state") == "building":
+                line = f"3D map: building, {s.get('step', '')} ({s.get('pct', 0)}%)"
+            if line != last:
+                print(f"  {line}")
+                last = line
+            if s.get("state") == "failed" and not P.running():
+                break
+            if s.get("state") == "idle" and not P.running() and not s.get("ready"):
+                # no disc yet: look again every 20 s, so starting PCSX2 (whose game list names the disc) or
+                # picking one on /wiremap/pick is enough, with no restart
+                for _ in range(10):
+                    time.sleep(2)
+                    if P.running():
+                        break
+                if not P.running():
+                    P.start()
+            if s.get("phase") == "done" and not P.running():
+                break
+    threading.Thread(target=run, name="pack3d", daemon=True).start()
+
+
 READER_LABEL = {"native": "our own", "dll": "tracker DLL",
                 "auto": "tracker DLL if present, else our own",
                 "shadow": "tracker DLL, ours compared beside it"}
@@ -2311,9 +3538,31 @@ def main(argv=None):
                          "sessions/rec-*.jsonl.gz, or 'latest'")
     ap.add_argument("--replay-speed", type=float, default=1.0, metavar="X",
                     help="with --replay-rec, playback speed")
+    ap.add_argument("--review", action="store_true",
+                    help="run reviewer: pick a recorded run and a guide version, "
+                         "and play it with pause, seek and speed at /review")
     ap.add_argument("--replay-from", type=float, default=0.0, metavar="SEC",
                     help="with --replay-rec, start this many seconds into the run")
+    ap.add_argument("--fast-hz", type=float, default=None, metavar="HZ",
+                    help="the /pos stream's read rate (default 15; 30 is the game's tick, for a motion test run, "
+                         "next-test-run 48)")
+    ap.add_argument("--iso", type=Path, action="append", default=[], metavar="ISO",
+                    help="build the 3D map from this Outbreak .iso (File 1 or File 2; give it twice for both)")
+    ap.add_argument("--pack3d", action="store_true",
+                    help="from the repo: build and serve the 3D map from the ISO as the packaged exe does, "
+                         "instead of serving _reference/collision/pack")
+    # A disc image dropped onto the exe arrives as a bare path: a positional, so argparse gives an option's value
+    # (--replay-rec rec-*.jsonl.gz) to that option first and never mistakes it for a disc.
+    ap.add_argument("dropped", nargs="*", help=argparse.SUPPRESS)
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(argv)
+    for a in args.dropped:
+        if Path(a).suffix.lower() not in (".iso", ".chd", ".cso", ".gz"):
+            ap.error(f"unrecognized argument: {a}")
+    args.iso += [Path(a) for a in args.dropped]
+    if args.fast_hz:                    # 12/02 (motion-fidelity): opt-in, the default stays 15
+        global FAST_HZ
+        FAST_HZ = max(1.0, min(60.0, args.fast_hz))
 
     try:                                # the banner is the only feedback a
         sys.stdout.reconfigure(line_buffering=True)   # double-clicked exe gives
@@ -2351,6 +3600,8 @@ def main(argv=None):
         print(text[:20000])
         return 0
 
+    if args.review and not args.replay_rec:
+        args.replay_rec = "latest"
     if args.replay_rec:
         cap = Path(args.replay_rec)
         if args.replay_rec == "latest":
@@ -2359,7 +3610,7 @@ def main(argv=None):
         if not cap.is_file():
             print(f"replay: no such recording -- {args.replay_rec}")
             return 2
-        poller = RecReplay(cap, args.replay_speed, args.replay_from)
+        poller = RecReplay(cap, args.replay_speed, args.replay_from, loop=not args.review)
     elif args.replay:
         cap = args.replay if args.replay.is_file() else \
             (find_file(args.replay.name) or args.replay)
@@ -2372,6 +3623,11 @@ def main(argv=None):
     Handler.poller = poller
     Handler.guide = guide
     Handler.pinned = args.guide is not None
+    if args.review:
+        import review                               # the reviewer lives beside us
+        Handler.review = review.Review(Handler, RecReplay, _bases, find_guide, enemy_names)
+        Handler.pinned = True                       # the reviewer picks the guide
+        poller.paused = True                        # wait for play
     poller.start()
 
     host = "0.0.0.0" if args.lan else "127.0.0.1"
@@ -2419,12 +3675,15 @@ def main(argv=None):
     print("=" * 58)
     print()
 
+    if getattr(sys, "frozen", False) or args.pack3d or args.iso:
+        start_pack3d(args.iso, dev=not getattr(sys, "frozen", False))
+
     update_url = args.update_url or (UPDATE_URL if getattr(sys, "frozen", False) else "")
     if update_url and not args.no_update and not args.guide:
         GuideUpdater(update_url, guide).start()
 
     if not args.no_browser:
-        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.4, lambda: webbrowser.open(url + ("review" if args.review else ""))).start()
 
     try:
         srv.serve_forever()
@@ -2437,4 +3696,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if "--build-3d" in sys.argv:        # the 3D pack's child process (pack3d.Pack3D.start)
+        import pack3d
+        raise SystemExit(pack3d.child_main(sys.argv))
     raise SystemExit(main())

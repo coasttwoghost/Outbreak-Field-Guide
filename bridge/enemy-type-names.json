@@ -6,6 +6,7 @@
   "forced": "the Evil Resource rosters of the levels holding this type leave exactly one candidate",
   "supported": "consistent with every roster it can be checked against, but not narrowed to one",
   "unverified": "named, but a level holding this type does not list the creature - the rosters are incomplete, so this is a lead, not a rejection",
+  "inferred": "consistent with the rosters, but the name rests on an inference (an attack-row match in the type's own handler), not on the HP fingerprint",
   "unnamed": "no defensible name; shown as \"Type N\""
  },
  "_sources": [
@@ -23,9 +24,10 @@
  },
  "tier_counts": {
   "unverified": 1,
-  "supported": 17,
+  "supported": 19,
   "forced": 4,
-  "unnamed": 32
+  "unnamed": 29,
+  "inferred": 1
  },
  "types": {
   "0": {
@@ -179,7 +181,7 @@
     85
    ],
    "placements": {
-    "damageable": 552,
+    "damageable": 560,
     "prop": 18
    },
    "hp_seen": [
@@ -1133,10 +1135,12 @@
     1750,
     1800
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Hunter Gamma",
+   "tier": "supported",
+   "er_slugs": [
+    "hunter-gamma"
+   ],
+   "why": "Decisions Decisions only, which lists Hunter Gamma. The bestiary's Hunter section describes two creatures, and the second one's published HP table lands on type 23 alone in both modes (resolve_enemy_attacks.py, grade forced).",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -1145,7 +1149,8 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "named_by": "hp_fingerprint"
   },
   "26": {
    "type": 26,
@@ -1163,10 +1168,12 @@
    "hp_seen": [
     5000
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Neptune",
+   "tier": "inferred",
+   "er_slugs": [
+    "neptune"
+   ],
+   "why": "Inferred, not fingerprinted. Decisions Decisions only, which lists Neptune. The published HP (300 to 2,000) is on neither disc, so the HP fingerprint cannot place it; instead type 26's own handler on File 1 creates two strikes (descriptors 84 and 85) whose rows equal the published Bite and Knock Off, 110~170 on Very Hard (attack-virus-map-file1.json, link code). Its two killable placements are 5,000 HP flat on every difficulty and mode.",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -1200,10 +1207,12 @@
     "prop": 20
    },
    "hp_seen": [],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Leech Man",
+   "tier": "supported",
+   "er_slugs": [
+    "leech-man"
+   ],
+   "why": "The Hive only, which lists Leech Man. The second creature in the bestiary's Leeches section (Extend, Smother) has a published HP table that lands on type 27 alone in both modes (grade forced). Every placement is scripted at 32,767 HP, so none is killable; the 2,200 to 6,000 table row is selected by no placement.",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -1230,7 +1239,8 @@
      8,
      9
     ]
-   }
+   },
+   "named_by": "hp_fingerprint"
   },
   "29": {
    "type": 29,
@@ -2241,7 +2251,7 @@
     1
    ],
    "placements": {
-    "damageable": 23,
+    "damageable": 24,
     "prop": 0
    },
    "hp_seen": [

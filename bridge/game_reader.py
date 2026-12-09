@@ -17,6 +17,7 @@ we credit them for that. Several are confirmed independently in this repo:
     player record base and stride, HP offset ... VirusEstimator.LAYOUT (disc)
     enemy roster base, 0x60 rows, count byte ... VirusEstimator.LAYOUT (disc)
     the record's +0x38/+0x40 position .......... FastPositions, live
+    the record's +0x3C height .................. 11,049 recorded samples on the disc collision floor (11/19)
 
 Everything else is checked against the DLL by shadow mode (`bridge.py --shadow`)
 before this reader is trusted alone. Until a field has matched on a real run, treat
@@ -42,7 +43,7 @@ LAYOUT = {
         roster=0x71A030,
         p=dict(hp=0x544, maxhp=0x546, ctype=0xB98, status=0xBA0, virus=0xBAC,
                nameid=0xBB4, antivirus=0xBB6, speed=0xBC0, power=0xBC4,
-               equipped=0xC7C, inventory=0xC84, bleed=0xC5A),
+               equipped=0xC7C, inventory=0xC84, bleed=0xC5A, act=0x54F),
         file2_only=False,
     ),
     2: dict(
@@ -55,7 +56,7 @@ LAYOUT = {
         roster=0x760630,
         p=dict(hp=0x540, maxhp=0x542, ctype=0xBB0, status=0xBB8, virus=0xBC4,
                nameid=0xBC8, antivirus=0xBCA, speed=0xBD8, power=0xBDC,
-               equipped=0xC8C, inventory=0xC94, bleed=0xC6A),
+               equipped=0xC8C, inventory=0xC94, bleed=0xC6A, act=0x54B),
         file2_only=True,
     ),
 }
@@ -64,8 +65,38 @@ LAYOUT = {
 F2_EXTRA = dict(gasflag=(0x48FFFC, "<I"), gasrandom=(0x24ADB0, "<B"),
                 fighttime2=(0x49124E, "<H"), killedzombies=(0x491268, "<B"))
 F2_COIN = 0x491188          # four bytes, two apart, summed
+# 12/02: the scenario flag bank, 512 bits (flag f = byte f>>3, bit f&7; little-endian words, so this is the
+# game's own bit order). Op 0x0B FLAG_SET groups 0/2 write it and 0xEC/0xE6 test it; the level scripts switch item
+# spawn points on from it (_docs/reference/item-spawn-gates.md). DISC: the 0xEC handler builds the base on both
+# discs, File 2 0x670ff0 (0x490000 - 0x10), File 1 0x65f910 (0x490000 - 0x5270). File 2 gasflag is word 3 of it.
+SCN_FLAGS = {1: 0x48AD90, 2: 0x48FFF0}
+SCN_FLAGS_LEN = 64
 
-P_COMMON = dict(enabled=0x00, ingame=0x01, x=0x38, y=0x40, size=0xB4, room=0x1E2)
+# x/y are the tracker's names: "y" is the second floor axis (world z); h is the height between them
+P_COMMON = dict(enabled=0x00, ingame=0x01, x=0x38, h=0x3C, y=0x40, size=0xB4, room=0x1E2)
+
+# player facing (u16, 0..65535 = 0..360 deg) and motion blocks (f32 frame at +0, u16 id at +0x0E):
+# lower half at +0x1E4, upper at +0x204 (found 2026-11-19, in every replay since)
+P_FACING, P_MOTION, MOTION_END = 0x92, (0x1E4, 0x204), 0x224   # 12/01: through the upper block's blend state
+
+
+def _motion(b) -> list:
+    out = []
+    for at in P_MOTION:
+        fr = _u("<f", b, at)
+        out += [_u("<H", b, at + 0x0E), round(fr, 1) if fr is not None and fr == fr and 0 <= fr < 1e5 else None]
+    return out
+
+
+def _blend(b) -> list:
+    """[lower, upper] blend state of the motion blocks: [step, weight, ticks left] while flag 0x800 is set, else 0."""
+    out = []
+    for at in P_MOTION:
+        fl, step, w, k = _u("<H", b, at + 0x0C), _u("<f", b, at + 0x10), _u("<f", b, at + 0x14), _u("<I", b, at + 0x18)
+        ok = fl is not None and fl & 0x800 and step is not None and step == step and 0 < step <= 1 and w == w and k is not None and k < 100
+        out.append([round(step, 4), round(w, 4), k] if ok else 0)
+    return out
+
 
 PICKUPS, PICKUP_SIZE = 255, 60
 ROSTER_ROWS, ROSTER_SIZE = 80, 0x60
@@ -194,6 +225,8 @@ class GameReader:
             gi["coin"] = (c[0] + c[2] + c[4] + c[6]) & 0xFF if c else None
         else:
             gi.update(gasflag=0, gasrandom=0, fighttime2=0, killedzombies=0, coin=0)
+        fl = r.read(SCN_FLAGS[file], SCN_FLAGS_LEN) if file in SCN_FLAGS else None
+        gi["flags"] = fl.hex() if fl else None   # 128 hex chars; the guide opens item gates from it
         return gi
 
     def _pickups(self, L: dict) -> list[dict]:
@@ -220,7 +253,7 @@ class GameReader:
 
     def _players(self, file: int, L: dict, items: list[dict]) -> list[dict]:
         r, P = self.ram, L["p"]
-        size = max(P.values()) + 8
+        size = max(max(P.values()) + 8, MOTION_END)
         out = []
         for i in range(4):
             b = r.read(L["player"] + i * L["pstride"], size)
@@ -258,9 +291,26 @@ class GameReader:
                 "power": _f(_u("<f", b, P["power"])),
                 "positionX": _f(_u("<f", b, P_COMMON["x"])),
                 "positionY": _f(_u("<f", b, P_COMMON["y"])),
+                "positionHeight": _f(_u("<f", b, P_COMMON["h"])),
                 "roomID": _u("<H", b, P_COMMON["room"]),
+                # 2026-11-21, for the guide's 3D map: facing and the record's motion blocks
+                # (lower, upper: id and frame), the offsets the replays read (build_replays.py)
+                "facing": _u("<H", b, P_FACING),
+                "motion": _motion(b),
+                # 2026-11-22: each block's loop start, -1 for a motion that plays once (flag bit 0, bridge.py loops)
+                "motionLoop": [(round(_u("<f", b, at + 8) or 0.0, 1) if (_u("<H", b, at + 0x0C) or 0) & 1 else -1) for at in P_MOTION],
+                # 2026-12-01 (motion-fidelity): each block's blend state, [step, weight, ticks left] or 0 (bridge.py blend)
+                "motionBlend": _blend(b),
+                "motionLen": [(round(_u("<f", b, at + 4) or 0.0, 1)) for at in P_MOTION],   # 12/02: block lengths (bridge.py lengths)
                 "status": stat,
                 "equipped": b[P["equipped"]],
+                # 2026-12-01, the guide's gun parts: record +0xBBC (File 1 +0xBA4, status + 4) bit 0x100000, the condition
+                # of motion 403's frame-34 event (the handgun's slide release on a reload, wp action 0; disc 0x56B480).
+                # What sets the bit: OPEN (recorded clear on a reload from a loaded gun, set on one other reload, 11/29 DT).
+                "wflag": bool((_u("<I", b, P["status"] + 4) or 0) & 0x100000),
+                # 2026-12-01: the action byte; 0x80 in the weapon state, where a Rocket Launcher takes its fixed aimed pose
+                # (DISC, _docs/held-weapons.md; the guide's 3D VIEW)
+                "wact": b[P["act"]],
                 "inventory": [self._item(items, x) for x in inv],
             })
         return out
@@ -323,7 +373,10 @@ SKIP = {"t", "polls", "fast", "note", "enemyProbe", "doors", "specialInventory",
         "passwt", "passdt1", "passdt2", "passdt3", "pass1", "pass2", "pass3",
         "pass4", "pass5", "pass6", "passub1", "passub2", "passub3", "mix",
         # Names are ours by design (see _players / _enemies); compared by id instead.
-        "name"}
+        "name",
+        # The bridge stamps which reader served the snapshot before the compare, so the
+        # two sides always differ on it (11/28: 13,035 of 13,035 comparisons "mismatched").
+        "reader"}
 FILE2_GAME = set(F2_EXTRA) | {"coin"}
 
 
