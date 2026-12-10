@@ -6,7 +6,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>Outbreak Field Guide v15.60</title>
+<title>Outbreak Field Guide v15.70</title>
 <meta name="author" content="ALYSSA:C 100%">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=JetBrains+Mono:wght@400;600;700&family=Barlow+Condensed:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
@@ -17941,7 +17941,7 @@ function need(src){if(!loaded[src])loaded[src]=new Promise((ok,no)=>{const s=doc
   s.onload=ok;s.onerror=()=>{delete loaded[src];no(new Error(src))};document.head.appendChild(s)});return loaded[src]}
 
 // ── state
-const S={ok:false,on:store.get('on','0')==='1',IX:null,Q:5,L:null,sc:null,lid:null,view:store.get('look','rooms')==='plan'?'plan':'rooms',/* v15.08: ROOMS by default (user 11/22: the textured rooms are "more clear"); a new key, so a WIRES pick from v15.07 starts over on ROOMS once */light:store.get('light','0')==='1',glook:store.get('glook','1')==='1',faces:store.get('faces','1')==='1'/* v15.24: props' missing sides filled, on by default (user 11/29) */,/* v15.22: the game's fog and ambient on the rooms (button Game light) */
+const S={ok:false,on:store.get('on','0')==='1',IX:null,Q:5,L:null,sc:null,lid:null,view:store.get('look','rooms')==='plan'?'plan':'rooms',/* v15.08: ROOMS by default (user 11/22: the textured rooms are "more clear"); a new key, so a WIRES pick from v15.07 starts over on ROOMS once */light:store.get('light','0')==='1',glook:store.get('glook','1')==='1',ps2:store.get('ps2','0')==='1',faces:store.get('faces','1')==='1'/* v15.24: props' missing sides filled, on by default (user 11/29) */,/* v15.22: the game's fog and ambient on the rooms (button Game light) */
   follow:store.get('follow','1')==='1',slice:store.get('slice','1')==='1',dirty:true,pins:[],groups:[],players:{},enemies:{},gas:[],
   cam:{tx:0,ty:0,tz:0,yaw:.7,pitch:.85,dist:3000},user:false,focus:new Set(),nbr:new Set(),fsig:''};
 let el=null,cv=null,cx=null,glc=null,gl=null,FP=null,LP=null,TP=null,RP=null,GREY=null,DYN=null,MAT=null,EYE=[0,0,0],PROJ=null;
@@ -17949,7 +17949,7 @@ window.W3=S;S.openRoom=no=>openRoom(no);S.peekNo=()=>peekNo();   // for checks f
 
 // ── WebGL 1: flat (lines, points, fills; a height cut fades what is above the followed storey) and lit (figures)
 function glInit(){
-  gl=glc.getContext('webgl',{antialias:true,alpha:false})||glc.getContext('experimental-webgl');if(!gl)return false;
+  gl=glc.getContext('webgl',{antialias:true,alpha:false,stencil:true})||glc.getContext('experimental-webgl');if(!gl)return false;
   const sh=(t,s)=>{const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);return x};
   const prog=(vs,fs)=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);return gl.getProgramParameter(p,gl.LINK_STATUS)?p:null};
   const fp=prog('attribute vec3 aP;uniform mat4 uM;uniform float uS;varying float vY;void main(){gl_Position=uM*vec4(aP,1.);gl_PointSize=uS;vY=aP.y;}',
@@ -17962,12 +17962,33 @@ function glInit(){
   const U=(p,n)=>gl.getUniformLocation(p,n);
   FP={p:fp,aP:gl.getAttribLocation(fp,'aP'),uM:U(fp,'uM'),uS:U(fp,'uS'),uC:U(fp,'uC'),uR:U(fp,'uR'),uCut:U(fp,'uCut'),uCutA:U(fp,'uCutA')};
   LP={p:lp,aP:gl.getAttribLocation(lp,'aP'),aN:gl.getAttribLocation(lp,'aN'),aC:gl.getAttribLocation(lp,'aC'),uM:U(lp,'uM'),uL:U(lp,'uL'),uB:U(lp,'uB'),uK:U(lp,'uK'),uG:U(lp,'uG')};
-  const tp=prog('attribute vec3 aP;attribute vec3 aN;attribute vec2 aT;uniform mat4 uM;varying vec3 vN;varying vec2 vT;void main(){gl_Position=uM*vec4(aP,1.);vN=aN;vT=aT;}',
-    'precision mediump float;uniform sampler2D uS;uniform vec3 uL;uniform vec3 uT;varying vec3 vN;varying vec2 vT;void main(){vec4 t=texture2D(uS,vT);if(t.a<.5)discard;float l=abs(dot(normalize(vN),uL));gl_FragColor=vec4(t.rgb*uT*(.5+.65*l),1.);}');
-  if(tp)TP={p:tp,aP:gl.getAttribLocation(tp,'aP'),aN:gl.getAttribLocation(tp,'aN'),aT:gl.getAttribLocation(tp,'aT'),uM:U(tp,'uM'),uL:U(tp,'uL'),uS:U(tp,'uS'),uT:U(tp,'uT')};if(TP){gl.useProgram(tp);gl.uniform3f(TP.uT,1,1,1)}
+  /* v15.59 (12/09, fidelity-gaps.md #3): figures, items and held weapons take the room's fog, as the room meshes do: the
+     same .FOG record, measured from the game camera's eye (tpFog). The GS fogs everything drawn with fog on (DISC that
+     rooms are; that figures are too is INFERRED, and the OBS frames show them sinking into the fog). */
+  /* v15.63 (fidelity-gaps.md #3, DISC: VU1 figure program ELF 0x1e2500, lights 0x68eb50 / 0x68ce10): with Game light on,
+     a figure is lit as the game lights it, per vertex: the camera's directional light (.FOG +0x24 diffuse, +0x34 fill,
+     aimed by +0x54/+0x58) and the two .LIG lights scoring highest at the figure's root, diffuse A x N.L plus fill B,
+     each point light attenuated min(1, 1/(falloff x distance)), plus the .FOG ambient; material diffuse 0.95, ambient
+     0.05 (498 of 629 figure materials; the rest taken the same), every term capped at 1, so never brighter than the
+     texture. uG 0: the old fixed light. */
+  const tp=prog('attribute vec3 aP;attribute vec3 aN;attribute vec2 aT;uniform mat4 uM;uniform vec2 uN;uniform vec3 uE;uniform vec3 uD;'+
+    'uniform float uG;uniform vec3 uL0;uniform vec3 uA0;uniform vec3 uB0;uniform vec3 uAm;uniform vec4 uP1;uniform vec4 uP2;uniform vec3 uA1;uniform vec3 uB1;uniform vec3 uA2;uniform vec3 uB2;'+
+    'varying vec3 vN;varying vec2 vT;varying float vF;varying vec3 vL;varying float vG;'+
+    'vec3 pl(vec4 P,vec3 A,vec3 B,vec3 n){if(P.w<=0.)return vec3(0.);vec3 d=P.xyz-aP;float l=max(length(d),1e-3),a=min(1.,1./(P.w*l));return (min(vec3(1.),.95*A)*max(0.,dot(n,d/l))+min(vec3(1.),.05*min(vec3(1.),B)))*a;}'+
+    'void main(){gl_Position=uM*vec4(aP,1.);vN=aN;vT=aT;vF=clamp((uN.y-dot(aP-uE,uD))/max(uN.y-uN.x,1.),0.,1.);vL=vec3(1.);vG=uG;'+
+    'if(uG>.5){vec3 n=normalize(aN);vL=min(vec3(1.),min(vec3(1.),.95*uA0)*max(0.,dot(n,uL0))+min(vec3(1.),.05*min(vec3(1.),uB0))+pl(uP1,uA1,uB1,n)+pl(uP2,uA2,uB2,n)+min(vec3(1.),.05*uAm));}}',
+    'precision mediump float;uniform sampler2D uS;uniform vec3 uL;uniform vec3 uT;uniform vec4 uF;varying vec3 vN;varying vec2 vT;varying float vF;varying vec3 vL;varying float vG;void main(){vec4 t=texture2D(uS,vT);if(t.a<.5)discard;float l=abs(dot(normalize(vN),uL));vec3 c=vG>.5?t.rgb*uT*vL:min(t.rgb*uT*(.5+.65*l),1.);'+
+    'if(uF.a>.5)c=mix(uF.rgb,c,vF);gl_FragColor=vec4(c,1.);}');
+  if(tp)TP={p:tp,aP:gl.getAttribLocation(tp,'aP'),aN:gl.getAttribLocation(tp,'aN'),aT:gl.getAttribLocation(tp,'aT'),uM:U(tp,'uM'),uL:U(tp,'uL'),uS:U(tp,'uS'),uT:U(tp,'uT'),uF:U(tp,'uF'),uN:U(tp,'uN'),uE:U(tp,'uE'),uD:U(tp,'uD'),
+    uG:U(tp,'uG'),uL0:U(tp,'uL0'),uA0:U(tp,'uA0'),uB0:U(tp,'uB0'),uAm:U(tp,'uAm'),uP1:U(tp,'uP1'),uP2:U(tp,'uP2'),uA1:U(tp,'uA1'),uB1:U(tp,'uB1'),uA2:U(tp,'uA2'),uB2:U(tp,'uB2')};if(TP){gl.useProgram(tp);gl.uniform3f(TP.uT,1,1,1)}
   // room models (the ROOMS look): texture times the baked vertex colour (128 = full, so x1.99), as the scene player
   // draws them; pass 1 lays the see-through meshes over the solid ones (v15.19, below), pass 2 adds the glows (material
   // kind 18, additive, INFERRED); nothing above the cut
+  /* v15.59 (12/09, _reference/collision/fidelity-gaps.md #2): no more additive pass. The game never reads the material
+     kind (DISC, _docs/room-models.md "Draw modes"), so a kind-18 mesh is an ordinary mesh: see-through (pass 1, texture
+     alpha x vertex alpha) when any vertex alpha is under 255, else solid. Most kind-18 groups were black shadow layers,
+     which adding made invisible, and the lamp cones, drawn at full strength with their fade-out alpha ignored (the
+     Night-duty room's solid white wedge; the game shows a faint haze, OBS 12/02). Pass 2 now draws nothing. */
   /* v15.22 (user 11/29: rooms should look the way they do in play): with Game light on, each room takes the .FOG record
      its game camera names (DISC: .rdt camera +0xF4 -> 2.DAT 0x68d9d0) - uK = brightness, the record's ambient (+0x10, the
      game's state 0x0e) on lit meshes and 1 on unlit ones (draw-state w5 = 0), vertex colour 255 = full (DISC, 0x18b190);
@@ -17975,12 +17996,16 @@ function glInit(){
      direction, so the fog depth is the game's wherever this view's own camera is. Linear between near and far: INFERRED
      from what the VU program is given (far and 1 / (far - near), 0x19bc30); the VU code itself is not read. Off (or no
      .FOG for the room): the v15.07 look, vertex colour x 1.99, no fog. _docs/room-fog-lights.md. */
-  const rp=prog('attribute vec3 aP;attribute vec2 aT;attribute vec4 aC;uniform mat4 uM;uniform mat4 uW;varying vec2 vT;varying vec4 vC;varying float vY;varying vec3 vW;void main(){vec4 w=uW*vec4(aP,1.);gl_Position=uM*w;vT=aT;vC=aC;vY=w.y;vW=w.xyz;}',
-    'precision mediump float;const float VA=1.0;uniform sampler2D uS;uniform float uCut;uniform float uR;uniform vec3 uK;uniform vec4 uF;uniform vec2 uN;uniform vec3 uE;uniform vec3 uD;varying vec2 vT;varying vec4 vC;varying float vY;varying vec3 vW;void main(){if(vY>uCut)discard;vec4 t=texture2D(uS,vT);'+
-    'vec3 c=min(t.rgb*vC.rgb*uK,1.);if(uF.a>.5){float f=clamp((uN.y-dot(vW-uE,uD))/max(uN.y-uN.x,1.),0.,1.);c=mix(uF.rgb,c,f);}'+
-    'if(uR>1.5){gl_FragColor=vec4(c*t.a,1.);return;}if(uR>.5){float a=t.a*min(vC.a*VA,1.);if(a<.004)discard;gl_FragColor=vec4(c,a);return;}if(t.a<.5)discard;gl_FragColor=vec4(c,1.);}');
+  /* v15.59 (fidelity-gaps.md #5): the fog factor per vertex, as the game's VU1 program 0x18 computes it (DISC, File 2
+     ELF 0x1e47d0: F = clamp(255 (far - w) / (far - near)), linear, per vertex, the GS interpolating F across the
+     triangle); w is the view depth (INFERRED), here the depth along the game camera's view from its eye. */
+  const rp=prog('attribute vec3 aP;attribute vec2 aT;attribute vec4 aC;uniform mat4 uM;uniform mat4 uW;uniform mat3 uTM;uniform vec2 uN;uniform vec3 uE;uniform vec3 uD;varying vec2 vT;varying vec4 vC;varying float vY;varying float vF;void main(){vec4 w=uW*vec4(aP,1.);gl_Position=uM*w;vT=(uTM*vec3(aT,1.)).xy;vC=aC;vY=w.y;vF=clamp((uN.y-dot(w.xyz-uE,uD))/max(uN.y-uN.x,1.),0.,1.);}',
+    'precision mediump float;const float VA=1.0;uniform sampler2D uS;uniform float uCut;uniform float uR;uniform vec3 uK;uniform vec4 uF;uniform vec4 uAn;varying vec2 vT;varying vec4 vC;varying float vY;varying float vF;void main(){if(vY>uCut)discard;vec4 t=texture2D(uS,vT);'+
+    'vec3 c=min(t.rgb*vC.rgb*uK*uAn.rgb,1.);if(uF.a>.5)c=mix(uF.rgb,c,vF);'+
+    'if(uR>1.5){gl_FragColor=vec4(c*t.a,1.);return;}if(uR>.5){float a=t.a*min(vC.a*VA,1.)*uAn.a;if(a<.004)discard;gl_FragColor=vec4(c,a);return;}if(t.a<.5)discard;gl_FragColor=vec4(c,1.);}');
   if(rp)RP={p:rp,aP:gl.getAttribLocation(rp,'aP'),aT:gl.getAttribLocation(rp,'aT'),aC:gl.getAttribLocation(rp,'aC'),uM:U(rp,'uM'),uS:U(rp,'uS'),uCut:U(rp,'uCut'),uR:U(rp,'uR'),uW:U(rp,'uW'),
-    uK:U(rp,'uK'),uF:U(rp,'uF'),uN:U(rp,'uN'),uE:U(rp,'uE'),uD:U(rp,'uD')};
+    uK:U(rp,'uK'),uF:U(rp,'uF'),uN:U(rp,'uN'),uE:U(rp,'uE'),uD:U(rp,'uD'),uTM:U(rp,'uTM'),uAn:U(rp,'uAn')};
+  if(RP){gl.useProgram(rp);gl.uniformMatrix3fv(RP.uTM,false,[1,0,0,0,1,0,0,0,1]);gl.uniform4f(RP.uAn,1,1,1,1)}
   if(RP){gl.useProgram(rp);gl.uniform3f(RP.uK,1.99,1.99,1.99);gl.uniform4f(RP.uF,0,0,0,0)}
   GREY=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,GREY);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([128,128,128,255]));
   DYN=[gl.createBuffer(),gl.createBuffer()];gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);return true}
@@ -18041,7 +18066,10 @@ function gcChoose(cs,p,dtF,game){
   if(game!=null){const c=cs.find(x=>x.n===game);if(c){if(c!==GC.cur){GC.cur=c;GC.age=0}else GC.age=Math.min(255,GC.age+dtF);return 'game'}}
   if(GC.cur&&!cs.includes(GC.cur))GC.cur=null;
   const q=[p[0],p[1]+10/S.Q,p[2]];let best=null;
-  for(const c of cs)if(gcIn(c.gc,q)&&(!best||c.gc.p>best.gc.p))best=c;
+  /* v15.59 (fidelity-gaps.md #7, DISC ops 0x10-0x15): a camera the room scripts switch off is no candidate, and a camera
+     they force (65535 frames, until released) is the shot. Per-character flags (the locker views) read as not set. */
+  const E=evEnv(),on=c=>!c.gc.on||evRun(c.gc.on,E,{vis:true}).vis,fz=cs.find(c=>c.gc.fo&&evRun(c.gc.fo,E,{vis:false}).vis);
+  if(fz)best=fz;else for(const c of cs)if(on(c)&&gcIn(c.gc,q)&&(!best||c.gc.p>best.gc.p))best=c;
   if(best&&GC.cur&&GC.cur!==best&&GC.cur.gc.p===best.gc.p&&gcIn(GC.cur.gc,q))best=GC.cur;   /* a tie keeps the camera in use */
   if(!best)best=GC.cur||cs[0];
   if(best===GC.cur)GC.age=Math.min(255,GC.age+dtF);
@@ -18209,13 +18237,13 @@ function itemsBuild(){
       for(const k of [a,b,c]){g.p.push(P[3*k],P[3*k+1],P[3*k+2]);g.n.push(nx,ny,nz);g.uv.push(m.uv[2*k]||0,m.uv[2*k+1]||0);g.c.push((col>>16&255)/255,(col>>8&255)/255,(col&255)/255)}}}
   (S.itGL||[]).forEach(g=>[g.p,g.n,g.t].forEach(b=>b&&gl.deleteBuffer(b)));
   const mk=a=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW);return b};
-  S.itGL=Object.values(groups).map(g=>({room:g.room,tint:g.tint,tex:g.uri?itTex(g.uri):null,p:mk(g.p),n:mk(g.n),t:g.uri?mk(g.uv):mk(g.c),k:g.p.length/3}));
+  S.itGL=Object.values(groups).map(g=>({room:g.room,at:g.p.length?[0,1,2].map(i=>{let s_=0;for(let k=i;k<g.p.length;k+=3)s_+=g.p[k];return s_/(g.p.length/3)}):null,tint:g.tint,tex:g.uri?itTex(g.uri):null,p:mk(g.p),n:mk(g.n),t:g.uri?mk(g.uv):mk(g.c),k:g.p.length/3}));
   S.itN=want.length;S.dirty=true}
 function drawItems(){
   if(!S.itGL||!S.itGL.length||S.light)return;const L=[.3,.9,.3],l=Math.hypot(...L);
   gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(true);
   for(const g of S.itGL){const rr=S.L.byNo[g.room];if((S.focus.size&&!S.focus.has(g.room))||(rr&&rr.ymin>CUT))continue;   // item models in focus rooms only, none above the cut
-    if(g.tex&&TP){gl.useProgram(TP.p);gl.uniformMatrix4fv(TP.uM,false,MAT);gl.uniform3f(TP.uL,L[0]/l,L[1]/l,L[2]/l);gl.uniform1i(TP.uS,0);gl.activeTexture(gl.TEXTURE0);
+    if(g.tex&&TP){gl.useProgram(TP.p);gl.uniformMatrix4fv(TP.uM,false,MAT);tpFog(g.room,g.at);gl.uniform3f(TP.uL,L[0]/l,L[1]/l,L[2]/l);gl.uniform1i(TP.uS,0);gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,g.tex.ok?g.tex:GREY);gl.uniform3f(TP.uT,...g.tint);
       gl.bindBuffer(gl.ARRAY_BUFFER,g.p);gl.enableVertexAttribArray(TP.aP);gl.vertexAttribPointer(TP.aP,3,gl.FLOAT,false,0,0);
       gl.bindBuffer(gl.ARRAY_BUFFER,g.n);gl.enableVertexAttribArray(TP.aN);gl.vertexAttribPointer(TP.aN,3,gl.FLOAT,false,0,0);
@@ -18251,7 +18279,8 @@ function euler(r){const cx=Math.cos(r[0]),sx=Math.sin(r[0]),cy=Math.cos(r[1]),sy
 const tr=m=>[m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]],mv=(m,v)=>[m[0]*v[0]+m[1]*v[1]+m[2]*v[2],m[3]*v[0]+m[4]*v[1]+m[5]*v[2],m[6]*v[0]+m[7]*v[1]+m[8]*v[2]];
 const FIG={},FIGP={};
 function loadFig(key,disc){const k=key+'.'+disc;if(FIGP[k])return FIGP[k];return FIGP[k]=need(`fig/${k}.js`).then(()=>{FIG[k]=prepFig(WMP.fig[k]);FIG[k].k=k;delete WMP.fig[k];S.dirty=true;return FIG[k]})}
-function loadMore(F){if(F.moreP||!F.more)return;F.moreP=need(`fig/${F.k}.more.js`).then(()=>{const X=WMP.fig[F.k+'.more'],off=F.blocks.length;F.blocks.push(...X.blocks);
+function loadMore(F){if(F.base){loadMore(F.base);return}   /* v15.62: a costume loads its survivor's motions into the base */
+  if(F.moreP||!F.more)return;F.moreP=need(`fig/${F.k}.more.js`).then(()=>{const X=WMP.fig[F.k+'.more'],off=F.blocks.length;F.blocks.push(...X.blocks);
   X.mot.forEach(m=>{if(!F.mot[m[0]])F.mot[m[0]]={n:m[1],loop:m[2],parts:m[3].map(p=>[p[0],p[1]+off])}});
   F.held={};for(const g in X.held||{}){const T=F.held[g]={};X.held[g].forEach(m=>T[m[0]]={n:m[1],loop:m[2],parts:m[3].map(p=>[p[0],p[1]+off])})}F.heldOk=1;delete WMP.fig[F.k+'.more'];S.dirty=true}).catch(()=>{})}
 /* v15.10 (11/24 test run): a held survivor plays ids under 100 from the grabber's table (ep##_tbl, ## = the grabber's
@@ -18279,7 +18308,7 @@ function prepFig(raw){
   const tex=(d.tex||[]).map(src=>{if(!src||!gl)return null;const t=gl.createTexture(),im=new Image();im.onload=()=>{gl.bindTexture(gl.TEXTURE_2D,t);
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);t.ok=true;S.dirty=true};im.src=src;return t});
-  return{key:raw.key,kind:raw.kind,B,ix,start,bind:W,bindT:W.map(x=>tr(x.R)),order,meshes,mot,blocks:raw.blocks,more:raw.more,travel:ix[1],h:d.height||175,tex}}
+  return{key:raw.key,kind:raw.kind,B,ix,start,bind:W,bindT:W.map(x=>tr(x.R)),order,meshes,mot,blocks:raw.blocks,more:raw.more,travel:ix[1],h:d.height||175,tex,glow:raw.glow||null}}
 function sample(k,f,herm){const n=k.length/4;if(n===1||f<=k[1])return k[0];for(let i=0;i<n-1;i++){const f0=k[4*i+1],f1=k[4*i+5];if(f<=f1){const v0=k[4*i],v1=k[4*i+4],dd=Math.max(1e-6,f1-f0),t=(f-f0)/dd;
   if(!herm)return v0+(v1-v0)*t;const m0=k[4*i+3]*dd,m1=k[4*i+6]*dd,t2=t*t,t3=t2*t;return(2*t3-3*t2+1)*v0+(t3-2*t2+t)*m0+(-2*t3+3*t2)*v1+(t3-t2)*m1}}return k[4*(n-1)]}
 /* v15.21: `only` limits the motion to one body group (motion block k drives group k, below); a looping group wraps at its
@@ -18457,7 +18486,7 @@ function guessLo(F,o,now){const sp=o.spd||0,back=o.face!=null&&o.mvh!=null&&Math
   if(!o.auto||o.auto.id!==id)o.auto={id,t0:now};return{lo:id,lf:frameOf(F,id,0,0,now-o.auto.t0,0)}}
 function idleX(F,now){const T=typeof LIVE_IDLEX!=='undefined'&&LIVE_IDLEX[F.key];if(!T)return null;const x=[];
   for(let g=2;g<8;g++)x.push(T[g]&&F.mot[T[g]]?[T[g],now*MOFPS+g*37,true]:null);x.d=1;return x}
-S.motAt=(kind,k)=>{const o=kind==='p'?S.players[k]:S.enemies[k],F=o&&figFor(kind,kind==='p'?o.name:o.type,kind==='e'?o.var:null);return F?Object.assign(motionNow(F,o,now()),{lib:!!(o.mot&&motOf(F,o.mot.lo)),grab:F.g,drawn:motionNow(F,o,now()-(S.fast?.15:.3)).lo/* v15.11: what the figure shows, at the draw delay */}):null};   // for checks from the console
+S.motAt=(kind,k)=>{const o=kind==='p'?S.players[k]:S.enemies[k],F=o&&figFor(kind,kind==='p'?o.name:o.type,kind==='e'?o.var:o.co);return F?Object.assign(motionNow(F,o,now()),{lib:!!(o.mot&&motOf(F,o.mot.lo)),grab:F.g,drawn:motionNow(F,o,now()-(S.fast?.15:.3)).lo/* v15.11: what the figure shows, at the draw delay */}):null};   // for checks from the console
 function easeYaw(o,yaw,now){if(o.dy==null||o.dyt==null||now-o.dyt>1){o.dy=yaw;o.dyt=now;return yaw}const dt=Math.max(0,now-o.dyt);o.dyt=now;
   o.dy=o.dy+wrapA(yaw-o.dy)*(1-Math.exp(-dt/.07));return o.dy}   // about 0.15 s to turn round: the game's own turn speed is not read
 /* v15.20 (user 11/29: "I want to see the characters handling the weapons"): the held weapon, on the survivor's hand.
@@ -18510,7 +18539,7 @@ function drawHeld(F,o,Wb,yaw,k,tn){const id=o.held,it=S.IT&&S.IT.items[id];if(!i
     g.t.forEach((t,i)=>{const a=3*H.m.f[3*t],b=3*H.m.f[3*t+1],c=3*H.m.f[3*t+2];const ux=P[b]-P[a],uy=P[b+1]-P[a+1],uz=P[b+2]-P[a+2],vx=P[c]-P[a],vy=P[c+1]-P[a+1],vz=P[c+2]-P[a+2];
       let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,ny,nz)||1;nx/=l;ny/=l;nz/=l;
       [a,b,c].forEach((s,j)=>{Pp[9*i+3*j]=P[s];Pp[9*i+3*j+1]=P[s+1];Pp[9*i+3*j+2]=P[s+2];NN[9*i+3*j]=nx;NN[9*i+3*j+1]=ny;NN[9*i+3*j+2]=nz})});
-    const tx=g.uri&&TP?itTex(g.uri):null,Pg=tx?TP:LP;gl.useProgram(Pg.p);gl.uniformMatrix4fv(Pg.uM,false,MAT);gl.uniform3f(Pg.uL,Lv[0]/ln,Lv[1]/ln,Lv[2]/ln);
+    const tx=g.uri&&TP?itTex(g.uri):null,Pg=tx?TP:LP;gl.useProgram(Pg.p);gl.uniformMatrix4fv(Pg.uM,false,MAT);if(tx)tpFog(o.room,[o.x,o.y,o.z]);gl.uniform3f(Pg.uL,Lv[0]/ln,Lv[1]/ln,Lv[2]/ln);
     gl.bindBuffer(gl.ARRAY_BUFFER,HB[0]);gl.bufferData(gl.ARRAY_BUFFER,Pp,gl.STREAM_DRAW);gl.enableVertexAttribArray(Pg.aP);gl.vertexAttribPointer(Pg.aP,3,gl.FLOAT,false,0,0);
     gl.bindBuffer(gl.ARRAY_BUFFER,HB[1]);gl.bufferData(gl.ARRAY_BUFFER,NN,gl.STREAM_DRAW);gl.enableVertexAttribArray(Pg.aN);gl.vertexAttribPointer(Pg.aN,3,gl.FLOAT,false,0,0);
     if(tx){gl.uniform1i(TP.uS,0);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tx.ok?tx:GREY);gl.uniform3f(TP.uT,...g.tint);
@@ -18611,10 +18640,10 @@ function hitWatch(o,k,hp0,by,t){const last=o.h&&o.h[o.h.length-1];if(!last)retur
      the head bone; the SMG and Assault Rifle flash follows the gun, every other effect is a snapshot. DISC unless said.
    - WHAT STAYS: the head burst's floor splat (effect 116: 5 s on File 2, 10 s on File 1, then a 3.3 s fade). Nothing else; a spent
      claymore is not drawn (entity +0x01 cleared, DISC-consistent). DISC.
-   - NOT YET: the shot meeting the room (effects 40-45, needs the room hit point), the stun spark (kind 10), whether a
+   - NOT YET: the shot meeting the room (effects 40-45, needs the room hit point; the shot's length UNREAD), whether a
      zombie is drawn headless after the burst (UNREAD), effect 69's random roll (0x627D40).
    Always on: they are the recreation, not an aid (user 11/30; v15.33 removed the Game effects button and the v15.26 drawn
-   stand-ins). A bank without an effect (File 1 has no 70 or 80) or a kind not decoded (10) draws nothing. No player aid
+   stand-ins). A bank without an effect (File 1 has no 70 or 80) draws nothing. No player aid
    lives in this block; the aids (rings, names, HP bars) are drawn in drawLive. */
 const GFX=[];S.gfxL=GFX;S.fxBank=()=>FXB;S.gfxDbg=()=>({spawn:gfxSpawn,burst:gfxBurst,hit:gfxHit});   /* console checks */let FXB=null,EP=null,GB=null;const D2R=Math.PI/180,I3=[1,0,0,0,1,0,0,0,1];
 /* per item id (the guide's held item): [attack id, muzzle kind (HOLD +0x07), hit kind (descriptor +0x12)], both discs */
@@ -18697,7 +18726,23 @@ function gfxHit(o,P,it,at0,h,dir0,kill,t){if(!FXB)return false;
     case 8:return!!sp(115,{mask:0,pull:15,sc:(Math.floor(Math.random()*6)+10)/10});
     case 11:return!!sp(42,{mask:0});
     case 0:return true;   /* sprays and Capsule Shooters: no hit effect */
-    default:return false}}   /* 10, the stun spark (0x5B22E0): not decoded, the drawn one stands in */
+    case 10:return gfxStun(o,r,at,t);
+    default:return false}}
+/* v15.67, the stun spark (hit kind 10, 2.DAT 0x5B22E0, DISC): the class per enemy type (0x719D70): -2 none; -1 at the
+   hit point, size 0.5, 3 crackles, pulled 12.5 cm to the camera; else bone and crackle count (0x719DC0) and size
+   (0x719E20), pulled 50 cm x size, the drawn size x 0.65 for the Stun Gun (attack 64), x 1 for the Stun Rod (55), x 0.4
+   otherwise. One camera-facing glow 143 at the point, and per crackle 144 at the point + (rand % 140 - 70) x size on each
+   axis, a random roll, starting 0-15 ticks late. The bone is the entity's node-matrix index; that it is our skeleton's
+   node order is INFERRED (the head burst reads the same table). The blue light (0.7, 0.7, 1.0) it also makes: not drawn. */
+const STUN_CLS=[0,1,-1,-2,-2,2,9,-1,-2,-2,-2,-1,-1,-1,-1,-2,-1,-2,-1,-1,3,-2,5,6,-2,-2,-1,-2,-2,-1,-1,-2,-1,-1,-1,-1,-1,-1,-2,-2,-2,7,-2,4,-1,10,-2,-2,-2,8,-2,-1,-2,-2,-1,-1,-2,-2,-2,-1,-2,-2,-2,-2,-1,-2,-2,-2,-2,-2],STUN_BC=[[3,8],[10,8],[2,5],[20,8],[4,12],[3,5],[5,5],[4,12],[2,5],[30,5],[10,8]],STUN_SC=[1.0,1.0,0.5,1.0,1.3,1.0,1.0,1.3,0.5,0.5,1.0];
+function gfxBone(o,b){const q=o.pw;if(!q||!q.F.ix)return null;const i=q.F.ix[b],w=i!=null&&q.W[i];if(!w)return null;
+  const cy=Math.cos(q.yaw),sy=Math.sin(q.yaw),u=1/S.Q,a=w.p[0]*q.k,bb=w.p[1]*q.k,c=w.p[2]*q.k;return[(o.x+(a*cy+c*sy)*u)*S.Q,(o.y+bb*u)*S.Q,(o.z+(-a*sy+c*cy)*u)*S.Q]}
+function gfxStun(o,r,at,t){if(!gfxHas(143))return false;const c=STUN_CLS[o.type];if(c==null)return false;if(c<-1)return true;
+  let p=at,sz=.5,n=3,pull=12.5;
+  if(c>=0){const[b,nn]=STUN_BC[c];sz=STUN_SC[c];n=nn;pull=50*sz;p=gfxBone(o,b)||at;sz*=r&&r[0]===64?.65:r&&r[0]===55?1:.4}
+  gfxSpawn(143,{t0:t,at:p,mask:0,B:null,sc:sz,pull});
+  if(gfxHas(144))for(let i=0;i<n;i++)gfxSpawn(144,{t0:t+Math.floor(Math.random()*16)/30,at:p.map(v=>v+(Math.floor(Math.random()*140)-70)*sz),mask:0,B:null,sc:sz,pull,roll:Math.random()*360});
+  return true}
 /* the head burst (0x5B06E0): 114 and 115 on the head bone, tint (0.3, 0, 0); the floor splat 116 at floor + 3 cm, turned
    flat at a random yaw, tint (0.2, 0, 0), 150 ticks then -0.01 a tick; 8 to 11 chunks of 117 (motion: GFX_CHUNK) */
 function gfxBurst(o,at,t){if(!gfxHas(114)&&!gfxHas(115))return false;
@@ -18729,7 +18774,7 @@ function gfxDraw(t){if(!GFX.length||!FXB||!gfxProg())return;
     const tint=e.tint?[Math.min(1,e.tint[0]*2),Math.min(1,e.tint[1]*2),Math.min(1,e.tint[2]*2)]:[1,1,1];
     e.v.parts.forEach((pt,pi)=>{if(pt.mesh==null||(e.part!=null&&pi!==e.part))return;const ch=e.nokeys?[]:pt.ch,m=FXB.meshes[pt.mesh];
       const s0=gfxKey(ch[0],f,1)*e.sc,s1=gfxKey(ch[1],f,1)*e.sc,s2=gfxKey(ch[2],f,1)*e.sc;if(!s0&&!s1&&!s2)return;
-      const Rk=euler([gfxKey(ch[3],f,0)*D2R,gfxKey(ch[4],f,0)*D2R,gfxKey(ch[5],f,0)*D2R]),tr=mv(e.camT?BB:Bs,[gfxKey(ch[6],f,0)*e.sc,gfxKey(ch[7],f,0)*e.sc,gfxKey(ch[8],f,0)*e.sc]);   /* scale x the offsets too (0x23E bit 4) */
+      const Rk=euler([gfxKey(ch[3],f,0)*D2R,gfxKey(ch[4],f,0)*D2R,(gfxKey(ch[5],f,0)+(e.roll||0))*D2R]),tr=mv(e.camT?BB:Bs,[gfxKey(ch[6],f,0)*e.sc,gfxKey(ch[7],f,0)*e.sc,gfxKey(ch[8],f,0)*e.sc]);   /* scale x the offsets too (0x23E bit 4) */
       const Bp=(e.mask>>pi)&1?Bs:BB,M=mul(Bp,Rk);let ox=at[0]+tr[0],oy=at[1]+tr[1],oz=at[2]+tr[2];const P=m.p,UV=m.uv;
       if(e.pull){const ex=EYE[0]*Q-ox,ey=EYE[1]*Q-oy,ez=EYE[2]*Q-oz,l=Math.hypot(ex,ey,ez)||1;ox+=ex/l*e.pull;oy+=ey/l*e.pull;oz+=ez/l*e.pull}   /* 0x23E bit 0x20: toward the eye (INFERRED) */
       for(const g of m.g){const al=gfxKey(FXB.alpha[g[1]],f,1)*ia;if(al<=.002)continue;const tex=FXB.tex[g[0]];if(!tex||!tex.ok)continue;
@@ -18762,9 +18807,10 @@ function openNode(F,o,W,now){const L=typeof LIVE_OPEN!=='undefined'&&LIVE_OPEN[F
     const c=o.opV!=null?o.opV:g,dt=o.opT!=null?Math.max(0,now-o.opT):0;o.opT=now;v=o.opV=c<g?Math.min(g,c+L.rate*dt):Math.max(g,c-L.rate*dt)}
   o.opening=v;if(!(v>0))return W;const s=.5+4*v,i=L.node,w=W[i],M=w.R,X=W.slice();
   X[i]={n:w.n,p:w.p,R:[M[0]*s,M[1]*s,M[2]*s,M[3]*s,M[4]*s,M[5]*s,M[6]*s,M[7]*s,M[8]*s]};return X}
-function drawFig(F,o,yaw,col,now){yaw=easeYaw(o,yaw,now);
+function drawFig(F,o,yaw,col,now,cls){yaw=easeYaw(o,yaw,now);
   const Wb=openNode(F,o,poseBlend(F,o,motionNow(F,o,now),now),now),posed=skin(F,Wb),cy=Math.cos(yaw),sy=Math.sin(yaw),u=1/S.Q,look=S.light?'wire':'tex',/* v15.07: figures textured (Light: wires) */eye=EYE,rgb=hex(col),k=o.sc||1;
-  if(o.type!=null)gfxHead(F,o,Wb,yaw,k);   /* v15.28: where a head burst plays */
+  if(o.type!=null){gfxHead(F,o,Wb,yaw,k);o.pw={F,W:Wb,yaw,k}}   /* v15.28: where a head burst plays; v15.67: the pose, for the stun spark's bone */
+  if(cls&&S.glook)shadowVol(F,o,Wb,yaw,k,cls);   /* v15.65: the projected shadow's volume */
   const ws=posed.map(v=>{const n=v.length/3,w=new Float32Array(v.length);for(let i=0;i<n;i++){const x=v[3*i]*k,y=v[3*i+1]*k,z=v[3*i+2]*k;w[3*i]=o.x+(x*cy+z*sy)*u;w[3*i+1]=o.y+y*u;w[3*i+2]=o.z+(-x*sy+z*cy)*u}return w});
   if(look==='wire'){const ln=[];F.meshes.forEach((m,mi)=>{const w=ws[mi];for(const e of m.edges)ln.push(w[3*e.a],w[3*e.a+1],w[3*e.a+2],w[3*e.b],w[3*e.b+1],w[3*e.b+2])});useFlat(false);gl.disable(gl.DEPTH_TEST);flatDyn(ln,gl.LINES,rgb,.6);return}
   const sil=[],cr=[];
@@ -18776,14 +18822,38 @@ function drawFig(F,o,yaw,col,now){yaw=easeYaw(o,yaw,now);
     for(const e of m.edges){const f0=e.f[0],f1=e.f[1],a=3*e.a,b=3*e.b;const seg=[w[a],w[a+1],w[a+2],w[b],w[b+1],w[b+2]];
       if(f1==null){if(fr[f0])sil.push(...seg);continue}if(fr[f0]!==fr[f1]){sil.push(...seg);continue}if(look==='game'||!fr[f0])continue;
       if(N[3*f0]*N[3*f1]+N[3*f0+1]*N[3*f1+1]+N[3*f0+2]*N[3*f1+2]<.766)cr.push(...seg)}
-    if(look==='tex'&&TP)texFill(F,m,P,NN,o);else fills(m,P,NN,look,rgb,o)});
+    if(look==='tex'&&TP){texFill(F,m,P,NN,o);if(F.glow&&mi===F.glow.m&&S.glook)nyxGlow(F,m,P,o,now)}else fills(m,P,NN,look,rgb,o)});
   if(S.grab&&((S.grab.name!=null&&S.grab.name===o.name)||(S.grab.key!=null&&S.grab.key===F.key))){S.grab.fig=F.meshes.map((m,mi)=>({v:Array.from(ws[mi]),f:Array.from(m.f)}));S.grab.at=[o.x,o.y,o.z,yaw];S.grab.n=(S.grab.n||0)+1}   // console check: W3.grab={name} or {key:'e54'} (v15.21)
   if(o.held!=null&&F.kind==='survivor'&&look!=='wire')drawHeld(F,o,Wb,yaw,k,now);   /* v15.20: the weapon in the hand */
   if(look==='tex'&&TP){useFlat(false);return}   // textured: no outline; the ring and the name say whose it is
   useFlat(false);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(false);if(look!=='game')flatDyn(cr,gl.LINES,rgb,look==='solid'?.55:.7);
   flatDyn(sil,gl.LINES,rgb,1);gl.depthMask(true);gl.disable(gl.DEPTH_TEST)}
+/* the fog for a figure, an item or a held weapon in room `room` (fidelity-gaps.md #3): the record its room was drawn
+   with this frame; under the Game camera one room is drawn, so its fog. None in the Wires look or with Game light off. */
+function tpFog(room,at){if(!TP)return;const m=S.fogBy,fg=m&&(m.get(+room)||(m.size===1?m.values().next().value:null));
+  if(fg){gl.uniform4f(TP.uF,fg.fc[0],fg.fc[1],fg.fc[2],1);gl.uniform2f(TP.uN,fg.n,fg.f);gl.uniform3f(TP.uE,fg.e[0],fg.e[1],fg.e[2]);gl.uniform3f(TP.uD,fg.d[0],fg.d[1],fg.d[2])}
+  else gl.uniform4f(TP.uF,0,0,0,0);
+  tpLight(fg,at)}
+/* v15.63: the game's figure lights for a figure (or item) at `at` (pack units), from its room's fog record and .LIG set 0
+   (pack v2.2). The two .LIG lights picked are the game's: score max(A) x cos(pi/2 d/R) inside radius R, best two; each
+   one's A and B scaled by that cosine and clamped (2.DAT 0x68eb50, DISC). A pack without the fields: the old light. */
+const LOFF_D=0,LOFF_P=0;   /* 0x3134b4 / 0x3134c0: zeroed at room load, set only by transient flashes (DISC) */
+/* HELD (12/10): with the disc's material colours (diffuse 0.95, ambient 0.05) this lights Alyssa in the Night-duty room
+   at texture x 0.23 facing the light and x 0.025 away, where the 12/02 OBS frames show her at about x 0.7-0.8 all round.
+   A term is missing (most likely the ambient); one live read settles it (_docs/next-test-run.md). Off until then. */
+const FIG_GAME_LIGHT=false;
+function tpLight(fg,at){const rec=fg&&fg.rec;if(!FIG_GAME_LIGHT||!rec||rec.length<19||!at){gl.uniform1f(TP.uG,0);return}
+  const c01=v=>Math.max(0,Math.min(1,v)),t=a=>a*2*Math.PI/65536,ax=t(rec[17]),ay=t(rec[18]);
+  gl.uniform1f(TP.uG,1);gl.uniform3f(TP.uL0,Math.cos(ax)*Math.sin(ay),-Math.sin(ax),Math.cos(ax)*Math.cos(ay));   /* lit along -d */
+  gl.uniform3f(TP.uA0,c01(rec[11]+LOFF_D),c01(rec[12]+LOFF_D),c01(rec[13]+LOFF_D));gl.uniform3f(TP.uB0,c01(rec[14]+LOFF_D),c01(rec[15]+LOFF_D),c01(rec[16]+LOFF_D));
+  gl.uniform3f(TP.uAm,rec[8]/255,rec[9]/255,rec[10]/255);
+  const Q=S.Q,best=[];for(const L of fg.lig||[]){const d=Math.hypot(L[0]/Q-at[0],L[1]/Q-at[1],L[2]/Q-at[2])*Q;if(d>L[3])continue;
+    const w=Math.cos(Math.PI/2*d/L[3]),sc=Math.max(L[5],L[6],L[7])*w;if(sc>0)best.push([sc,w,L])}
+  best.sort((a,b)=>b[0]-a[0]);
+  [[TP.uP1,TP.uA1,TP.uB1],[TP.uP2,TP.uA2,TP.uB2]].forEach(([P,A,B],i)=>{const e=best[i];if(!e){gl.uniform4f(P,0,0,0,0);return}const[,w,L]=e;
+    gl.uniform4f(P,L[0]/Q,L[1]/Q,L[2]/Q,L[4]*Q);gl.uniform3f(A,c01(L[5]*w+LOFF_P),c01(L[6]*w+LOFF_P),c01(L[7]*w+LOFF_P));gl.uniform3f(B,c01(L[8]*w+LOFF_P),c01(L[9]*w+LOFF_P),c01(L[10]*w+LOFF_P))})}
 function texFill(F,m,P,NN,o){
-  gl.useProgram(TP.p);gl.uniformMatrix4fv(TP.uM,false,MAT);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(true);
+  gl.useProgram(TP.p);gl.uniformMatrix4fv(TP.uM,false,MAT);tpFog(o.room,[o.x,o.y,o.z]);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(true);
   const Lv=[EYE[0]-o.x-300/S.Q,EYE[1]-o.y+900/S.Q,EYE[2]-o.z+200/S.Q],ln=Math.hypot(...Lv)||1;gl.uniform3f(TP.uL,Lv[0]/ln,Lv[1]/ln,Lv[2]/ln);gl.uniform1i(TP.uS,0);gl.activeTexture(gl.TEXTURE0);
   gl.bindBuffer(gl.ARRAY_BUFFER,DYN[0]);gl.bufferData(gl.ARRAY_BUFFER,P,gl.STREAM_DRAW);gl.enableVertexAttribArray(TP.aP);gl.vertexAttribPointer(TP.aP,3,gl.FLOAT,false,0,0);
   gl.bindBuffer(gl.ARRAY_BUFFER,DYN[1]);gl.bufferData(gl.ARRAY_BUFFER,NN,gl.STREAM_DRAW);gl.enableVertexAttribArray(TP.aN);gl.vertexAttribPointer(TP.aN,3,gl.FLOAT,false,0,0);
@@ -18791,6 +18861,25 @@ function texFill(F,m,P,NN,o){
   gl.bindBuffer(gl.ARRAY_BUFFER,m.ubuf);gl.enableVertexAttribArray(TP.aT);gl.vertexAttribPointer(TP.aT,2,gl.FLOAT,false,0,0);
   for(const r of m.runs){const t=F.tex[r.t];gl.bindTexture(gl.TEXTURE_2D,t&&t.ok?t:GREY);gl.drawArrays(gl.TRIANGLES,r.a*3,r.n*3)}
   gl.disableVertexAttribArray(TP.aN);gl.disableVertexAttribArray(TP.aT);gl.disable(gl.DEPTH_TEST)}
+/* v15.69 (fidelity-gaps.md #10; 2.DAT 0x70F5E0, DISC): Nyx's core glow. While the core lives the game rewrites the
+   ambient colour of one material of E44_00 (60 faces inside the heart, pack `glow`) every frame: grey 0.05 + 0.25 x
+   opening + max(0.2 sin(phase), -0.05), the phase stepping 2 pi / 60 a frame (one pulse a second at 60 frames, INFERRED;
+   the game's own phase is not sent, so the guide's clock runs it). The figure light here is the guide's own (game light
+   held off), so the part above the authored 0.05 is added on the texture, additively (OURS). At the core's death the game
+   fades it out over 60 ticks; the guide stops it at HP 0. */
+let NGB=null;const NYX_GLOW=true;   /* v15.69 */
+function nyxGlow(F,m,P,o,t){if(!NYX_GLOW||S.nyxOff||!RP||!(o.hp>0))return;const op=o.opening||0,a=Math.max(0,.25*op+Math.max(.2*Math.sin(t*2*Math.PI),-.05));if(a<.004)return;S.nyxA=a;
+  const G=F.glow,sl=new Set(G.f.map(f=>m.slot[f]));if(!NGB)NGB=[gl.createBuffer(),gl.createBuffer(),gl.createBuffer()];
+  gl.useProgram(RP.p);gl.uniformMatrix4fv(RP.uM,false,MAT);gl.uniformMatrix4fv(RP.uW,false,ID4);gl.uniformMatrix3fv(RP.uTM,false,AN_ID);gl.uniform4f(RP.uAn,1,1,1,1);glAn.on=false;glAn.w=false;
+  gl.uniform1f(RP.uR,2);gl.uniform4f(RP.uF,0,0,0,0);gl.uniform3f(RP.uK,1,1,1);gl.uniform1f(RP.uCut,CUT);gl.uniform1i(RP.uS,0);gl.activeTexture(gl.TEXTURE0);
+  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(false);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);const c=Math.round(255*Math.min(1,a));
+  for(const r_ of m.runs){const pp=[],uu=[],cc=[];for(let q=r_.a;q<r_.a+r_.n;q++){if(!sl.has(q))continue;for(let k=0;k<3;k++){pp.push(P[9*q+3*k],P[9*q+3*k+1],P[9*q+3*k+2]);uu.push(m.UV[6*q+2*k],m.UV[6*q+2*k+1]);cc.push(c,c,c,255)}}
+    if(!pp.length)continue;const tx=F.tex[r_.t];gl.bindTexture(gl.TEXTURE_2D,tx&&tx.ok?tx:GREY);
+    gl.bindBuffer(gl.ARRAY_BUFFER,NGB[0]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(pp),gl.STREAM_DRAW);gl.enableVertexAttribArray(RP.aP);gl.vertexAttribPointer(RP.aP,3,gl.FLOAT,false,0,0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,NGB[1]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(uu),gl.STREAM_DRAW);gl.enableVertexAttribArray(RP.aT);gl.vertexAttribPointer(RP.aT,2,gl.FLOAT,false,0,0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,NGB[2]);gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(cc),gl.STREAM_DRAW);gl.enableVertexAttribArray(RP.aC);gl.vertexAttribPointer(RP.aC,4,gl.UNSIGNED_BYTE,true,0,0);
+    gl.drawArrays(gl.TRIANGLES,0,pp.length/3)}
+  gl.disableVertexAttribArray(RP.aT);gl.disableVertexAttribArray(RP.aC);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(true);gl.depthFunc(gl.LESS);gl.disable(gl.DEPTH_TEST);S.dirty=true}
 function fills(m,P,NN,look,rgb,o){
   gl.useProgram(LP.p);gl.uniformMatrix4fv(LP.uM,false,MAT);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(true);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);
   const Lv=[EYE[0]-o.x-300/S.Q,EYE[1]-o.y+900/S.Q,EYE[2]-o.z+200/S.Q],ln=Math.hypot(...Lv)||1;gl.uniform3f(LP.uL,Lv[0]/ln,Lv[1]/ln,Lv[2]/ln);
@@ -18804,10 +18893,12 @@ function fills(m,P,NN,look,rgb,o){
    The pack carries each other variant as a model-only file on the same skeleton, drawn on the base figure's
    motions; the base figure stands in while it loads. The Stalker is E33_00 and every lioness E33_01: before this
    every type-33 creature drew as the Stalker. */
+/* v15.62: a survivor's costume the same way (player record +0xBD0 File 2 / +0xBBC File 1 = the model's _vv, DISC; the
+   pack's fig/pNN.<disc>.vNN files). Costume 0 is the base figure. Before this every survivor wore the default outfit. */
 function figFor(kind,v,va){if(!S.IX||!S.L)return null;if(kind==='n')return npcFig(v);   /* v15.38 */
   const key=kind==='p'?S.IX.byName[String(v||'').toLowerCase()]:S.IX.byType[v],disc=S.L.disc;
   if(!key||!S.IX.figs[key]||!S.IX.figs[key].bytes[disc])return null;const F=FIG[key+'.'+disc];if(!F){loadFig(key,disc).catch(()=>{});return null}
-  if(kind!=='e'||va==null)return F;const X=S.IX.figs[key],vd=X.vars&&X.vars[disc],vm=X.vmap&&X.vmap[disc];
+  if((kind!=='e'&&kind!=='p')||va==null)return F;const X=S.IX.figs[key],vd=X.vars&&X.vars[disc],vm=X.vmap&&X.vmap[disc];
   const mv=vm?(vm[va]!=null?vm[va]:null):va;if(mv==null||!vd||!vd[mv]||(X.base&&X.base[disc]===mv))return F;
   const kv=key+'.'+disc+'.v'+String(mv).padStart(2,'0');if(FIG[kv])return FIG[kv];loadVar(kv,F).catch(()=>{});return F}
 /* v15.17: the scale the game draws a creature at, per type and appearance variant (enemy model table, BIN/0.DAT 0x3586d0,
@@ -18815,7 +18906,8 @@ function figFor(kind,v,va){if(!S.IX||!S.L)return null;if(kind==='n')return npcFi
 function figScale(type,va){const key=S.IX&&S.IX.byType[type],X=key&&S.IX.figs[key],sc=X&&X.scale&&S.L&&X.scale[S.L.disc];
   return sc&&sc[va!=null?va:0]!=null?sc[va!=null?va:0]:1}
 function loadVar(kv,F){if(FIGP[kv])return FIGP[kv];return FIGP[kv]=need(`fig/${kv}.js`).then(()=>{const V=prepFig(WMP.fig[kv]);delete WMP.fig[kv];
-  V.mot=F.mot;V.blocks=F.blocks;V.more=F.more;V.k=F.k;V.held=F.held;FIG[kv]=V;S.dirty=true;return V})}
+  V.mot=F.mot;V.blocks=F.blocks;V.more=F.more;V.k=F.k;V.base=F;
+  Object.defineProperty(V,'held',{get:()=>F.held});Object.defineProperty(V,'heldOk',{get:()=>F.heldOk});FIG[kv]=V;S.dirty=true;return V})}
 /* v15.38 (user 12/02: "we want to see the NPCs"): the scenario NPCs (the bridge's `n` rows, their own pool of 10 records;
    _docs/npc-entities.md). An NPC record is a player record run by the player's own frame routine and motion code (DISC), so
    an NPC is drawn as a survivor is: its own model N<id>.NBD on the survivor skeleton, playing the motions of its two banks.
@@ -18853,11 +18945,12 @@ function feed(d,pill,st){
   if(!S.on||!S.L||!d||d.state!=='in-game'||!pill||pill.k!=='ok'||!pill.lvl||pill.lvl.id!==S.lid)return;
   const t=now(),Q=S.Q,seen=new Set();S.replay=!!d.replay;
   S.gcGame=d.camera&&d.camera.id!=null?{id:+d.camera.id,slot:+d.camera.slot,at:t}:S.gcGame;   /* v15.29: the camera the game is using (bridge 11/30) */
-  (d.players||[]).forEach(p=>{if(!p||p.positionX==null)return;const o=S.players[p.slot]||(S.players[p.slot]={});seen.add(p.slot);o.name=p.name;o.hp=p.HP;
+  (d.players||[]).forEach(p=>{if(!p||p.positionX==null)return;const o=S.players[p.slot]||(S.players[p.slot]={});seen.add(p.slot);o.name=p.name;o.hp=p.HP;o.co=p.costume!=null?+p.costume:null;   /* v15.62: the outfit (fidelity-gaps.md #1) */
+   
     const x=p.positionX/Q,z=p.positionY/Q,room=p.roomID!=null?p.roomID:o.room;const y=p.positionHeight!=null?p.positionHeight/Q:floorAt(room,x,z,o.py);
     const last=o.h&&o.h[o.h.length-1];o.du=p.doorUse||null;o.held=heldOf(p);o.wact=p.wact!=null?p.wact:null;o.hb=p.holdBy!=null?p.holdBy:null;
     if(!(last&&last.x===x&&last.z===z&&(p.facing==null||last.face===p.facing)&&t-last.t<.05))fix(o,t,x,y,z,p.facing!=null?p.facing:(last?last.face:null),room);
-    o.lb=p.motionBound||null;takeMot(o,p.motion,p.motionLoop,t,figFor('p',p.name),p.motionX,p.motionBlend,p.gf,p.motionLen);shotWatch(o,p,t);partWatch(o,p,t)});
+    o.lb=p.motionBound||null;takeMot(o,p.motion,p.motionLoop,t,figFor('p',p.name,o.co),p.motionX,p.motionBlend,p.gf,p.motionLen);shotWatch(o,p,t);partWatch(o,p,t)});
   for(const s in S.players)S.players[s].gone=!seen.has(+s);
   if(d.objects)objFeed(d.objects,t);
   if(d.roomStates)rsFeed(d.roomStates,t);   /* v15.47: the game's own room states (bridge RoomStates) */
@@ -18887,8 +18980,14 @@ function feed(d,pill,st){
 
 // ── drawing: only when something moved, at most 30 frames a second (15 light), never while hidden
 function draw(){
-  S.dirty=false;const dpr=S.light?1:Math.min(2,devicePixelRatio||1),W=cv.clientWidth,H=cv.clientHeight;if(!W||!H)return;
-  for(const c of [cv,glc])if(c.width!==Math.round(W*dpr)||c.height!==Math.round(H*dpr)){c.width=Math.round(W*dpr);c.height=Math.round(H*dpr)}
+  S.dirty=false;S.anOn=false;try{drawFrame()}finally{if(glAn.on&&RP){gl.useProgram(RP.p);glAn(null)}if(S.anOn)S.dirty=true}}   /* v15.63: animated textures keep drawing */
+function drawFrame(){gasStep();
+  const dpr=S.light?1:Math.min(2,devicePixelRatio||1),W=cv.clientWidth,H=cv.clientHeight;if(!W||!H)return;
+  /* v15.59 (fidelity-gaps.md #14): PS2 output, under the Game camera only: the 3D frame drawn at the game's 448 lines and
+     scaled up by the browser, soft as the console's picture (the game renders 640 x 448; INFERRED from the PS2's NTSC
+     output, the interlace not drawn). Pins, names and rings stay sharp on their own canvas. */
+  const gdpr=S.ps2&&S.gcam?448/Math.min(H,W*3/4):dpr;
+  for(const [c,k] of [[cv,dpr],[glc,gdpr]])if(c.width!==Math.round(W*k)||c.height!==Math.round(H*k)){c.width=Math.round(W*k);c.height=Math.round(H*k)}
   cx.setTransform(dpr,0,0,dpr,0,0);cx.clearRect(0,0,W,H);
   const bg=hex(css('--bg'));gl.viewport(0,0,glc.width,glc.height);gl.clearColor(bg[0],bg[1],bg[2],1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   const L=S.L;if(!L)return;const t=now()-(S.fast?.15:.3);roomVariants();   /* v15.46 */
@@ -18910,7 +19009,7 @@ function draw(){
   const gv=S.gcam?gcFrame(L,me,pr):null;S.gcRoom=gv?S.gcNow.room:null;if(!S.gcam)S.gcNow=null;
   if(gv){CUT=1e9;FLOOR=-1e9;S.cam.tx=gv.tgt[0];S.cam.ty=gv.tgt[1];S.cam.tz=gv.tgt[2];if(gv.moving||GC.age<8)S.dirty=true}
   const {P,f}=gv?cameraGame(W,H,gv):camera(W,H);
-  if(gv){const v=PROJ.vp;gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.viewport(Math.round(v[0]*dpr),Math.round((H-v[1]-v[3])*dpr),Math.round(v[2]*dpr),Math.round(v[3]*dpr))}
+  if(gv){const v=PROJ.vp;gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.viewport(Math.round(v[0]*gdpr),Math.round((H-v[1]-v[3])*gdpr),Math.round(v[2]*gdpr),Math.round(v[3]*gdpr))}
   useFlat(true);gl.disable(gl.DEPTH_TEST);
   const C={wall:hex(css('--text')),teal:hex(css('--teal')),hi:hex(css('--textb')),door:hex(css('--amber')),grp:hex('#5dade2'),gas:hex(css('--gas')),dark:hex(css('--bg2'))};   /* groups: the HUD blue, the guide's clue-and-code colour (no variable yet) */
   focusNow(pk);
@@ -18933,13 +19032,25 @@ function draw(){
       flat(g.ol,gl.LINES,hi?C.hi:C.teal,.8*k);flat(g.st,gl.LINES,C.hi,.85*k);flat(g.ft,gl.LINES,C.wall,.32*k);grpDraw(r,g,C.grp,.55*k);flat(g.dc,gl.LINES,C.door,.95*k)}
     else if(N.has(r.no)){if(rooms)flat(r.fill,gl.TRIANGLES,C.dark,.9*k);flat(g.ol,gl.LINES,C.teal,.28*k);flat(g.st,gl.LINES,C.wall,.14*k);flat(g.dc,gl.LINES,C.door,.35*k)}
     else flat(g.ol,gl.LINES,C.wall,.07*k)}
-  if(rooms)drawRooms(L,F,pk);
+  S.fogBy=null;if(rooms)drawRooms(L,F,pk);
   drawGas(L,shown,tint,C.gas,rooms);
   useFlat(true);gl.uniform1f(FP.uCut,CUT);
   // pins stand on their spots: a short stalk under each (count badges have none)
   const st=[];for(const g of S.groups){if(g.badge)continue;const w=g.w;if(w[1]>CUT)continue;st.push(w[0],w[1],w[2],w[0],w[1]+60/S.Q,w[2])}flatDyn(st,gl.LINES,hex(css('--textd')),.8);
   drawItems();useFlat(false);
-  drawLive(P,f,t);gasTags(P);pinsPlace(P)}
+  drawLive(P,f,t);drawEyeGas();gasTags(P);pinsPlace(P)}
+/* v15.68: the gas shell hung on the camera is drawn after the figures, so it covers them as it does in the game.
+   v15.70: every mesh pinned to the eye (record flag 0x10) draws here, under the Game camera, for the room it shows. */
+let EYEG=[];
+function drawEyeGas(){const L_=EYEG;EYEG=[];S.eyeN=L_.length;if(!L_.length||!RP)return;gl.useProgram(RP.p);for(let i=0;i<8;i++)gl.disableVertexAttribArray(i);gl.uniformMatrix4fv(RP.uM,false,MAT);gl.uniform1f(RP.uR,1);gl.uniform1f(RP.uCut,CUT);gl.uniform1i(RP.uS,0);gl.activeTexture(gl.TEXTURE0);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.depthMask(false);
+  for(const[R,g]of L_){const fg=R.fgNow;if(fg){gl.uniform2f(RP.uN,fg.n,fg.f);gl.uniform3f(RP.uE,fg.e[0],fg.e[1],fg.e[2]);gl.uniform3f(RP.uD,fg.d[0],fg.d[1],fg.d[2])}else gl.uniform4f(RP.uF,0,0,0,0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,R.p);gl.enableVertexAttribArray(RP.aP);gl.vertexAttribPointer(RP.aP,3,gl.FLOAT,false,0,0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,R.t);gl.enableVertexAttribArray(RP.aT);gl.vertexAttribPointer(RP.aT,2,gl.FLOAT,false,0,0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,R.c);gl.enableVertexAttribArray(RP.aC);gl.vertexAttribPointer(RP.aC,4,gl.UNSIGNED_BYTE,true,0,0);
+    gl.uniform1f(RP.uR,g.md===2?2:1);if(g.md===2)gl.blendFunc(gl.ONE,gl.ONE);else gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    glK(R,g);gl.bindTexture(gl.TEXTURE_2D,g.tex&&g.tex.ok?g.tex:GREY);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,g.ib);gl.drawElements(gl.TRIANGLES,g.n,R.it,0)}
+  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);glAn(null);gl.uniform4f(RP.uF,0,0,0,0);gl.disableVertexAttribArray(RP.aT);gl.disableVertexAttribArray(RP.aC);gl.depthMask(true)}
 // the focus rule (user 11/22): a room is in focus if a player is in it, a tracked boss is in it (the bridge's BOSSES list,
 // which names Tyrant, Titan, Thanatos and the rest on each enemy as `boss`), or it is the room clicked or peeked.
 // Neighbours: rooms a door joins to a focus room, on its floor (main floors within 2.5 m). The pins follow the sets.
@@ -18966,11 +19077,11 @@ function roomModel(stem){
     const mk=(t,a)=>{const b=gl.createBuffer();gl.bindBuffer(t,b);gl.bufferData(t,a,gl.STATIC_DRAW);return b};
     if(d.u32&&!gl.getExtension('OES_element_index_uint')){RM[stem]={ok:false,bad:1};return}
     const R={ok:true,p:mk(gl.ARRAY_BUFFER,new Float32Array(b64(d.pos))),t:mk(gl.ARRAY_BUFFER,new Float32Array(b64(d.uv))),c:mk(gl.ARRAY_BUFFER,new Uint8Array(b64(d.col))),
-      it:d.u32?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,g:d.groups.map(([tx,ix,glow,bl,lt,pf])=>{const a=d.u32?new Uint32Array(b64(ix)):new Uint16Array(b64(ix));return{tex:tx?itTex(PACK+tx):null,ib:mk(gl.ELEMENT_ARRAY_BUFFER,a),n:a.length,glow,md:glow?2:bl?1:0,lit:lt!==0,pf:!!pf}})};
+      it:d.u32?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT,g:d.groups.map(([tx,ix,glow,bl,lt,pf,nf,hm,an])=>{const a=d.u32?new Uint32Array(b64(ix)):new Uint16Array(b64(ix));return{tex:tx?itTex(PACK+tx):null,ib:mk(gl.ELEMENT_ARRAY_BUFFER,a),n:a.length,glow,md:bl?1:0,lit:lt!==0,pf:!!pf,nf:!!nf,hm:hm==null?-1:hm,an:an==null||an<0||!d.an?null:d.an[an]||null}})};
     R.raw={pos:new Float32Array(b64(d.pos)),ix:d.groups.filter(g=>!g[2]).map(g=>d.u32?new Uint32Array(b64(g[1])):new Uint16Array(b64(g[1])))};   // for roomFloor
     R.no=+stem.slice(4,6);R.var=+stem.slice(6,8);R.mv=(d.mv||[]).map(m=>({k:m.k,id:m.id,slot:m.slot,mech:m.mech,style:m.style,pr:m.pr,r:m.r,s:m.s,t:m.t,lm:m.lm,ops:m.ops,
       p:mk(gl.ARRAY_BUFFER,new Float32Array(b64(m.pos))),tb:mk(gl.ARRAY_BUFFER,new Float32Array(b64(m.uv))),c:mk(gl.ARRAY_BUFFER,new Uint8Array(b64(m.col))),
-      g:m.groups.map(([tx,ix,glow,bl,lt])=>{const a=new Uint16Array(b64(ix));return{tex:tx?itTex(PACK+tx):null,ib:mk(gl.ELEMENT_ARRAY_BUFFER,a),n:a.length,glow,md:glow?2:bl?1:0,lit:lt!==0}})}));
+      g:m.groups.map(([tx,ix,glow,bl,lt,_pf,nf])=>{const a=new Uint16Array(b64(ix));return{tex:tx?itTex(PACK+tx):null,ib:mk(gl.ELEMENT_ARRAY_BUFFER,a),n:a.length,glow,md:bl?1:0,lit:lt!==0,nf:!!nf}})}));
     RM[stem]=R;S.dirty=true}).catch(()=>{RM[stem]={ok:false,bad:1}});
   return null}
 /* v15.14 (user 11/24: doors "a major priority"): doors, push boxes and room objects (drawers) are their own pieces of the
@@ -19061,8 +19172,8 @@ function roomVariants(){const L=S.L;if(!L)return;const E=evEnv();if(L.vsig===E.s
 S.states=room=>{const E=evEnv(),r=S.L&&S.L.byNo[room],v=r&&r.v[r.sel];return{mode:E.m,flags:!!E.hex,game:!!(E.rs&&E.rs.r===+room),variant:v?v.var:null,
   groups:v&&v.gcg?Object.keys(v.gcg).map(k=>({group:+k,on:grpOn(E,+room,v,+k),src:E.rs&&E.rs.g&&E.rs.g[room]?'game':'rules'})):[],
   pieces:Object.values(RM).filter(R=>R.ok&&R.no===+room).flatMap(R=>(R.mv||[]).filter(m=>m.ops).map(m=>{const st=pieceState(m,E,R);return{model:m.lm,slot:m.slot,shown:st.vis,pose:st.pose,src:st.src}}))}};
-function drawMovers(R,pass){const t=now()-(S.fast?.15:.3),ov=ovrAt(R.no,t),E=evEnv();
-  for(const m of R.mv){const st=pieceState(m,E,R);if(st&&!st.vis)continue;   /* v15.46: a piece the scripts hide now (v15.47: the game's byte first) */
+function drawMovers(R,pass){const t=now()-(S.fast?.15:.3),ov=ovrAt(R.no,t),E=evEnv();glAn(null);
+  for(const m of R.mv){if(R.hid&&R.hid.has(m.slot))continue;const st=pieceState(m,E,R);if(st&&!st.vis)continue;   /* v15.46: a piece the scripts hide now (v15.47: the game's byte first) */
     const key=R.no+':'+m.id,a=m.k==='door'&&!ov?S.doorA[key]:null,W=ov?ovrW(m,ov):null;gl.uniformMatrix4fv(RP.uW,false,W||(st&&st.pose!=null?poseW(moverW(m,a,t),st.pose):moverW(m,a,t)));if(a&&a.done)delete S.doorA[key];
     gl.bindBuffer(gl.ARRAY_BUFFER,m.p);gl.vertexAttribPointer(RP.aP,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,m.tb);gl.vertexAttribPointer(RP.aT,2,gl.FLOAT,false,0,0);
     gl.bindBuffer(gl.ARRAY_BUFFER,m.c);gl.vertexAttribPointer(RP.aC,4,gl.UNSIGNED_BYTE,true,0,0);
@@ -19146,7 +19257,7 @@ function roomFog(r,R){
   const vr=+stem.slice(6,8),cs=(r.cams||[]).filter(c=>c.var===vr&&c.fog!=null);if(!cs.length)return null;
   /* v15.29: under the Game camera the fog is the camera in use, measured from its eye (the eye and target in the pack are
      the rails' start since pack v2.0; before, the type-8 curve points stood in for them) */
-  const G=S.gcRoom===r.no&&S.gcNow;if(G&&G.fog!=null){const rec=recs[G.fog]||recs.find(x=>x);if(rec)return{n:rec[0],f:rec[1],fc:[rec[2]/255,rec[3]/255,rec[4]/255],k:[rec[5]/255,rec[6]/255,rec[7]/255],e:G.eye,d:G.dir,cam:G.cam}}
+  const G=S.gcRoom===r.no&&S.gcNow;if(G&&G.fog!=null){const rec=recs[G.fog]||recs.find(x=>x);if(rec)return{n:rec[0],f:rec[1],fc:[rec[2]/255,rec[3]/255,rec[4]/255],k:[rec[5]/255,rec[6]/255,rec[7]/255],e:G.eye,d:G.dir,cam:G.cam,rec,lig:v.lig}}
   const px=S.cam.tx,py=S.cam.ty,pz=S.cam.tz;
   const inQ=(q,x,z)=>{let s0=0;for(let i=0;i<q.length;i++){const a=q[i],b=q[(i+1)%q.length],cr=(b[0]-a[0])*(z-a[1])-(b[1]-a[1])*(x-a[0]);if(cr){const sg=cr>0?1:-1;if(s0&&sg!==s0)return false;s0=sg}}return true};
   let cam=cs.find(c=>c.xz&&c.xz.length>2&&inQ(c.xz,px,pz)&&(!c.y||py>=c.y[0]-60&&py<=c.y[1]+60))||cs.find(c=>c.xz&&c.xz.length>2&&inQ(c.xz,px,pz));
@@ -19155,14 +19266,73 @@ function roomFog(r,R){
   const rec=recs[cam.fog]||recs.find(x=>x);if(!rec)return null;   // an index past the file's records changes nothing in the game: the room's first live one
   const pt=[px,py,pz],e=(cam.fe||[null,null,null]).map((x,i)=>x==null?pt[i]:x),t=(cam.ft||[null,null,null]).map((x,i)=>x==null?pt[i]:x);
   let d=[t[0]-e[0],t[1]-e[1],t[2]-e[2]],l=Math.hypot(...d);if(l<1e-3){d=[pt[0]-e[0],pt[1]-e[1],pt[2]-e[2]];l=Math.hypot(...d)}if(l<1e-3)return null;
-  return{n:rec[0],f:rec[1],fc:[rec[2]/255,rec[3]/255,rec[4]/255],k:[rec[5]/255,rec[6]/255,rec[7]/255],e,d:d.map(x=>x/l),cam:cam.n}}
+  return{n:rec[0],f:rec[1],fc:[rec[2]/255,rec[3]/255,rec[4]/255],k:[rec[5]/255,rec[6]/255,rec[7]/255],e,d:d.map(x=>x/l),cam:cam.n,rec,lig:v.lig}}
 /* brightness per group: Game light off, x1.99 (128 = full, the v15.07 look); on, 255 = full, lit meshes times the
    camera's ambient. A room with no .FOG (most of Hellfire, the versus maps) takes GLK, 192 grey, the median ambient of
    the 2,172 live records on both discs (an approximation: the game keeps whatever the last room set). */
 const GLK=[.753,.753,.753];
-function glK(R,g){const k=!S.glook?null:g.lit?R.fk:[1,1,1];if(k)gl.uniform3f(RP.uK,k[0],k[1],k[2]);else gl.uniform3f(RP.uK,1.99,1.99,1.99)}
+/* v15.63 (fidelity-gaps.md #10, DISC: the room's effect file, loader ELF 0x1d7b40, tracks 2.DAT 0x563d20, drawn as a texture
+   matrix 0.DAT 0x345ac0): a set-1 mesh's texture scrolls, scales, turns or steps through a flip-book, and its alpha and
+   colour follow keyed tracks (linear, looping at the last key). Pack v2.3. The tick rate is taken as the motions'
+   (29.85 a second, INFERRED). Not drawn yet: the mesh moves (fans, bobbing) and the camera-driven scroll. */
+const AN_ID=[1,0,0,0,1,0,0,0,1];
+function anTrack(k,T){const n=k.length;if(!n)return 0;if(n===1||T<=k[0][0])return k[0][1];for(let i=1;i<n;i++)if(T<=k[i][0]){const a=k[i-1],b=k[i],u=b[0]>a[0]?(T-a[0])/(b[0]-a[0]):1;return a[1]+(b[1]-a[1])*u}return k[n-1][1]}
+function glAn(a){if(!a){if(glAn.on){gl.uniformMatrix3fv(RP.uTM,false,AN_ID);gl.uniform4f(RP.uAn,1,1,1,1);glAn.on=false}return}
+  glAn.on=true;S.anOn=true;const tk=now()*TPS,v={u:0,v:0,su:1,sv:1,ur:0,a:1,r:1,g:1,b:1};
+  for(const[ch,lp,k]of a.t||[])v[ch]=anTrack(k,lp>0?tk%lp:tk);
+  if(a.cu&&a.nw){const cu=camUV(a,tk);v.u+=cu[0];v.v+=cu[1]}
+  if(a.fb){const[c,r_,tpf,dl]=a.fb,f=tk<dl?0:Math.floor((tk-dl)/Math.max(tpf,1))%Math.max(c*r_,1);v.u+=(f%c)/c;v.v+=Math.floor(f/c)/r_}
+  const th=v.ur*Math.PI/180,cs=Math.cos(th),sn=Math.sin(th);   /* T(u, v) . Rz(rot) . S(su, sv), column-major */
+  gl.uniformMatrix3fv(RP.uTM,false,[cs*v.su,sn*v.su,0,-sn*v.sv,cs*v.sv,0,v.u,v.v,1]);gl.uniform4f(RP.uAn,v.r,v.g,v.b,v.a);
+  if(a.gas)gl.uniform4f(RP.uAn,v.r,v.g,v.b,v.a*.784*gasF(a.room));   /* v15.68: the record's alpha scale 0.784 x the room's fade */
+  if((a.x||a.eye||a.bb)&&a.nw){glAn.w=true;gl.uniformMatrix4fv(RP.uW,false,anXf(a,tk))}else if(glAn.w){glAn.w=false;gl.uniformMatrix4fv(RP.uW,false,ID4)}}
+/* v15.68 (fidelity-gaps.md #10; 2.DAT 0x6FADD0, table 0x74EEB0, DISC): Desperate Times' gas is the room's own effect
+   meshes (texture r015_702, yellow), not fog or a tint. Level task 3 fades them in or out over 1 s (1/60 a tick) toward
+   the room's gas flag, the one gas damage reads; the guide's gas rooms (the bridge's gas list) stand in for that flag.
+   A shell and two domes about 29 cm round sit on a billboard node at the origin: hung on the camera here, drawn with no
+   depth test (INFERRED: flag 0x10 and that the fade multiplies alpha; no draw-side reader found). Before v15.68 they
+   were drawn all the time at the world origin. */
+const GASF={};let gasT=0;
+function gasF(room){return GASF[room]||0}
+function gasStep(){const t=now(),dt=gasT?Math.min(t-gasT,.5):0;gasT=t;const on=new Set((S.gas||[]).map(Number));let moving=false;
+  for(const k of new Set([...Object.keys(GASF).map(Number),...on])){const want=on.has(k)?1:0,f=GASF[k]||0,n=want>f?Math.min(1,f+dt):Math.max(0,f-dt);GASF[k]=n;if(n!==want)moving=true}
+  if(moving)S.dirty=true}
+/* v15.66 (fidelity-gaps.md #10, DISC tracks 2.DAT 0x563d20: scale, rotation in degrees, offset in cm): a set-1 mesh the
+   room's effect file moves (fans, swinging lamps, bobbing). The mesh is stored in its node's frame, so the move is applied
+   there: world' = Tn . Rn . T(offset) . Rz Ry Rx . S . Rn^T . Tn^-1 . world. Composition order INFERRED (the room nodes'
+   own order, Rz Ry Rx), and the track values replace an identity node pose (every moving node checked has rotation 0
+   and scale 1). */
+function anVals(a,tk){const v={sx:1,sy:1,sz:1,rx:0,ry:0,rz:0,px:0,py:0,pz:0};for(const[ch,lp,k]of a.x||[])v[ch]=anTrack(k,lp>0?tk%lp:tk);return v}
+/* v15.70 (2.DAT update 0x546a70, draw 0x345f48 / 0x3460e4, DISC 12/10): eye = pinned to the camera eye (node pose
+   dropped, keyed offset zeroed, keyed scale and rotation kept, world axes); bb 1 = turned to face the eye, Ry(yaw) Rx(-pitch)
+   about node position + keyed offset, node pose dropped; bb 2 = turned about y only, local +z toward the eye, node pose
+   kept. Rotation axis naming INFERRED; the geometry (+z toward the eye) follows from it. */
+function anXf(a,tk){S.anX=(S.anX||0)+1;const v=anVals(a,tk);
+  const d=Math.PI/180,cx=Math.cos(v.rx*d),sx=Math.sin(v.rx*d),cy=Math.cos(v.ry*d),sy=Math.sin(v.ry*d),cz=Math.cos(v.rz*d),sz=Math.sin(v.rz*d);
+  const A=[cz*cy*v.sx,(cz*sy*sx-sz*cx)*v.sy,(cz*sy*cx+sz*sx)*v.sz,sz*cy*v.sx,(sz*sy*sx+cz*cx)*v.sy,(sz*sy*cx-cz*sx)*v.sz,-sy*v.sx,cy*sx*v.sy,cy*cx*v.sz];
+  const n=a.nw,R=n.slice(0,9),T=n.slice(9),q=1/S.Q,Rt=[R[0],R[3],R[6],R[1],R[4],R[7],R[2],R[5],R[8]],off=[v.px*q,v.py*q,v.pz*q],E=EYE;
+  const Ry=t=>{const c=Math.cos(t),s_=Math.sin(t);return[c,0,s_,0,1,0,-s_,0,c]},Rx=t=>{const c=Math.cos(t),s_=Math.sin(t);return[1,0,0,0,c,-s_,0,s_,c]};
+  let Qm,base;
+  if(a.eye){Qm=A;base=[E[0],E[1],E[2]]}
+  else if(a.bb===1){base=[T[0]+off[0],T[1]+off[1],T[2]+off[2]];const dx=E[0]-base[0],dy=E[1]-base[1],dz=E[2]-base[2];Qm=mul(mul(Ry(Math.atan2(dx,dz)),Rx(-Math.atan2(dy,Math.hypot(dx,dz)))),A)}
+  else{const o=mv(R,off);base=[T[0]+o[0],T[1]+o[1],T[2]+o[2]];
+    if(a.bb===2){const le=mv(Rt,[E[0]-base[0],E[1]-base[1],E[2]-base[2]]);Qm=mul(R,mul(Ry(Math.atan2(le[0],le[2])),A))}else Qm=mul(R,A)}
+  const M=mul(Qm,Rt),mt=mv(M,T),t=[base[0]-mt[0],base[1]-mt[1],base[2]-mt[2]];return[M[0],M[3],M[6],0,M[1],M[4],M[7],0,M[2],M[5],M[8],0,t[0],t[1],t[2],1]}
+/* v15.70 (2.DAT 0x546c5c, 0x34a330, DISC): record flag 4, the UV offset the camera's angle drives. P = node + keyed
+   offset; u = frac(Fu (yaw16(look, eye) + (65536 - yaw16(P, eye)) & 0xFFFF) / 65536), v = frac(Fv (pitch16(look, eye) +
+   pitch16(P, eye)) / 65536), angles as u16 (65536 = 360 deg), added to the keyed offset. The guide's camera stands in
+   for the game's (the same under the Game camera). */
+function camUV(a,tk){const v=anVals(a,tk),n=a.nw,q=1/S.Q,P=[n[9]+v.px*q,n[10]+v.py*q,n[11]+v.pz*q],E=EYE,c=S.cam;
+  const f=[Math.cos(c.pitch)*Math.sin(c.yaw),-Math.sin(c.pitch),-Math.cos(c.pitch)*Math.cos(c.yaw)];
+  const u16=x=>((Math.round(x/(2*Math.PI)*65536)%65536)+65536)%65536,fr=x=>x-Math.trunc(x);
+  const yL=u16(Math.atan2(-f[0],-f[2])),pL=u16(Math.atan2(-f[1],Math.hypot(f[0],f[2]))),dx=E[0]-P[0],dy=E[1]-P[1],dz=E[2]-P[2],yP=u16(Math.atan2(dx,dz)),pP=u16(Math.atan2(dy,Math.hypot(dx,dz)));
+  return[fr(a.cu[0]*(yL+((65536-yP)&0xFFFF))/65536),fr(a.cu[1]*(pL+pP)/65536)]}
+function glK(R,g){glAn(g.an);const k=!S.glook?null:g.lit?R.fk:[1,1,1];if(k)gl.uniform3f(RP.uK,k[0],k[1],k[2]);else gl.uniform3f(RP.uK,1.99,1.99,1.99);
+  /* v15.59 (fidelity-gaps.md #5): a mesh with draw word w8 = 1 is drawn with fog off (DISC: no FGE in its PRIM, pack v2.1) */
+  const fg=R.fgNow;gl.uniform4f(RP.uF,fg&&!g.nf?fg.fc[0]:0,fg&&!g.nf?fg.fc[1]:0,fg&&!g.nf?fg.fc[2]:0,fg&&!g.nf?1:0)}
 function drawRooms(L,F,pk){
-  const list=[],fogs=new Map();F.forEach(n=>{const r=L.byNo[n];if(r&&r.ymin<=CUT&&!(r.ymax<FLOOR-250/S.Q)){const R=roomModel(r.gl[r.sel].m);if(R){list.push(R);fogs.set(R,S.glook?roomFog(r,R):null)}}});/* textured: the followed floor's focus rooms */if(!list.length)return;
+  S.fogBy=new Map();
+  const list=[],fogs=new Map();F.forEach(n=>{const r=L.byNo[n];if(r&&r.ymin<=CUT&&!(r.ymax<FLOOR-250/S.Q)){const R=roomModel(r.gl[r.sel].m);if(R){list.push(R);const fg=S.glook?roomFog(r,R):null;fogs.set(R,fg);if(fg)S.fogBy.set(n,fg)}}});/* textured: the followed floor's focus rooms */if(!list.length)return;
   S.fogNow=[...fogs.values()].filter(Boolean).map(x=>({cam:x.cam,near:x.n,far:x.f}));   // for checks from the console
   // which winding faces the camera: an upward floor triangle at the target, seen from above, must be a front face
   const c=S.cam,pr=(x,y,z)=>{const m=MAT,w=m[3]*x+m[7]*y+m[11]*z+m[15];return[(m[0]*x+m[4]*y+m[8]*z+m[12])/w,(m[1]*x+m[5]*y+m[9]*z+m[13])/w]};
@@ -19179,8 +19349,10 @@ function drawRooms(L,F,pk){
      room's .FOG fog and .lig lights. */
   for(const pass of [0,1,2]){gl.uniform1f(RP.uR,pass);gl.depthMask(!pass);gl.depthFunc(pass?gl.LEQUAL:gl.LESS);if(pass===1)gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);if(pass===2)gl.blendFunc(gl.ONE,gl.ONE);
     for(const R of list){
-      const fg=fogs.get(R);R.fk=fg?fg.k:null;   // the ambient, for lit groups (and the movers)
-      if(fg){gl.uniform4f(RP.uF,fg.fc[0],fg.fc[1],fg.fc[2],1);gl.uniform2f(RP.uN,fg.n,fg.f);gl.uniform3f(RP.uE,fg.e[0],fg.e[1],fg.e[2]);gl.uniform3f(RP.uD,fg.d[0],fg.d[1],fg.d[2])}
+      const fg=fogs.get(R);R.fk=fg?fg.k:null;R.fgNow=fg;   // the ambient, for lit groups (and the movers); glK sets the fog per group
+      /* v15.59 (fidelity-gaps.md #6, DISC): the camera in use does not draw the set-0 meshes its mask clears (pack hm) */
+      const hid=S.gcam&&GC.cur&&GC.cur.gc&&GC.cur.gc.hm&&S.gcNow&&S.gcNow.room===R.no?new Set(GC.cur.gc.hm):null;R.hid=hid;
+      if(fg){gl.uniform2f(RP.uN,fg.n,fg.f);gl.uniform3f(RP.uE,fg.e[0],fg.e[1],fg.e[2]);gl.uniform3f(RP.uD,fg.d[0],fg.d[1],fg.d[2])}
       else{gl.uniform4f(RP.uF,0,0,0,0);if(S.glook)R.fk=GLK}
       gl.bindBuffer(gl.ARRAY_BUFFER,R.p);gl.enableVertexAttribArray(RP.aP);gl.vertexAttribPointer(RP.aP,3,gl.FLOAT,false,0,0);
       gl.bindBuffer(gl.ARRAY_BUFFER,R.t);gl.enableVertexAttribArray(RP.aT);gl.vertexAttribPointer(RP.aT,2,gl.FLOAT,false,0,0);
@@ -19190,7 +19362,9 @@ function drawRooms(L,F,pk){
          absent, every strip read). With Faces on, the pieces the pack marks as props (group field 6, build_wire_map.py
          v1.9: a welded piece under 2.5 m) draw from both sides, so the far side shows the near side's texture (OURS, a
          fill, not the game). Walls and floors stay one-sided, which is what drops the near walls. Off: disc-accurate. */
-      for(const g of R.g){if(g.md!==pass)continue;glK(R,g);gl.bindTexture(gl.TEXTURE_2D,g.tex&&g.tex.ok?g.tex:GREY);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,g.ib);const two=g.pf&&S.faces;if(two)gl.disable(gl.CULL_FACE);gl.drawElements(gl.TRIANGLES,g.n,R.it,0);if(two)gl.enable(gl.CULL_FACE)}if(R.mv&&R.mv.length)drawMovers(R,pass)}}
+      for(const g of R.g){if(g.md!==pass||(R.hid&&g.hm>=0&&R.hid.has(g.hm)))continue;const ga=g.an&&g.an.gas;if(ga){if(!S.glook||!gasF(R.no))continue;g.an.room=R.no}if(g.an&&g.an.eye){if(S.gcam&&S.gcNow&&(!g.an.nw||!S.gcRoom||S.gcRoom===R.no))EYEG.push([R,g]);continue}
+        glK(R,g);gl.bindTexture(gl.TEXTURE_2D,g.tex&&g.tex.ok?g.tex:GREY);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,g.ib);const two=g.pf&&S.faces;if(two)gl.disable(gl.CULL_FACE);gl.drawElements(gl.TRIANGLES,g.n,R.it,0);if(two)gl.enable(gl.CULL_FACE)}if(R.mv&&R.mv.length)drawMovers(R,pass)}}
+  glAn(null);if(S.glook){drawBlobs();drawShadows()}
   gl.uniform4f(RP.uF,0,0,0,0);gl.uniform3f(RP.uK,1.99,1.99,1.99);
   gl.disableVertexAttribArray(RP.aT);gl.disableVertexAttribArray(RP.aC);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(true);gl.disable(gl.CULL_FACE);
   // the doors over the textures, so a way out still reads
@@ -19198,6 +19372,69 @@ function drawRooms(L,F,pk){
 /* v15.47 (12/03): a script group's collision is drawn only while it is on (the game's byte live, else the flag rules,
    so EVENTS BEFORE / AFTER apply too). EotR rooftop: group 1 goes off with the sheet at flag 42. Packs before v1.11
    have no per-group lines: every group, as before. */
+/* v15.64 (fidelity-gaps.md #11, DISC): the round blob shadow. Each camera's .FOG record picks a shadow kind per class of
+   figure (+0x1A, two bits each: local player, other players, NPCs, enemies; 2 = blob, 0 = projected, 1/3 none; 2.DAT
+   0x68E1F0). The blob is the scenario's effect model 5: a flat 3 x 3 grid, black, alpha full at the centre and 0 at the
+   rim, 1.066 x (2R + 40) cm wide (R per survivor, 0x729430), 3 cm over the floor under the figure, drawn only when that
+   floor is within 10 cm above the feet, no depth write, never fading with height (0x3466C0, 0x68E3F0). OURS: square at
+   the figure's root (the game stretches it between two bones and turns it with them); players only (NPC and enemy
+   radii not matched to types yet); the local player taken as the one the view follows; blend as see-through (ALPHA_1
+   unread). Game light on only. */
+const BLOB_R={kevin:20,mark:30,jim:15,george:15,david:20,alyssa:15,yoko:10,cindy:20};let BLOBB=null;
+function drawBlobs(){const m=S.fogBy;S.blobN=0;if(!m||!m.size||!RP)return;const Q=S.Q,me=(typeof liveMeSlot!=='undefined'?liveMeSlot:0)+1,P=[],C=[];
+  for(const k in S.players){const o=S.players[k];if(o.gone||o.x==null||o.y==null)continue;const fg=m.get(+o.room),rec=fg&&fg.rec;if(!rec||rec.length<21)continue;
+    const mode=(rec[20]>>(+k===me?0:2))&3;if(mode!==2)continue;const R=BLOB_R[String(o.name||'').toLowerCase()];if(R==null)continue;
+    const fy=floorAt(o.room,o.x,o.z,o.y);if(fy==null||fy>o.y+10/Q)continue;S.blobN++;const y=fy+3/Q,h=1.066*(2*R+40)/2/Q,a=(o.face||0)/65536*Math.PI*2,ca=Math.cos(a),sa=Math.sin(a);
+    const V=[],A=[];for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){V.push([o.x+(i*ca+j*sa)*h,y,o.z+(-i*sa+j*ca)*h]);A.push(i||j?0:255)}
+    for(let j=0;j<2;j++)for(let i=0;i<2;i++){const q=[j*3+i,j*3+i+1,(j+1)*3+i,(j+1)*3+i+1];for(const t of [q[0],q[2],q[1],q[1],q[2],q[3]]){P.push(...V[t]);C.push(0,0,0,A[t])}}}
+  if(!P.length)return;if(!BLOBB)BLOBB=[gl.createBuffer(),gl.createBuffer(),gl.createBuffer()];const n=P.length/3;
+  gl.uniformMatrix4fv(RP.uW,false,[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);gl.uniform1f(RP.uR,1);gl.uniform4f(RP.uF,0,0,0,0);gl.uniform3f(RP.uK,1,1,1);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.depthFunc(gl.LEQUAL);gl.disable(gl.CULL_FACE);gl.bindTexture(gl.TEXTURE_2D,GREY);
+  gl.bindBuffer(gl.ARRAY_BUFFER,BLOBB[0]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(P),gl.STREAM_DRAW);gl.enableVertexAttribArray(RP.aP);gl.vertexAttribPointer(RP.aP,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,BLOBB[1]);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(n*2),gl.STREAM_DRAW);gl.enableVertexAttribArray(RP.aT);gl.vertexAttribPointer(RP.aT,2,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,BLOBB[2]);gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(C),gl.STREAM_DRAW);gl.enableVertexAttribArray(RP.aC);gl.vertexAttribPointer(RP.aC,4,gl.UNSIGNED_BYTE,true,0,0);
+  gl.drawArrays(gl.TRIANGLES,0,n);gl.enable(gl.CULL_FACE)}
+/* v15.65 (fidelity-gaps.md #11, DISC: 0x34B190, 0x34BAB0, 0x34BF60): the projected shadow, the kind most cameras pick
+   (.FOG +0x1A mode 0). Not a texture: a z-pass shadow volume. Each figure carries boxes per bone (SHADOW_00<charID>.SDT,
+   NPCs and type-1 zombies SHADOW_0000; pack index `shadow`); each box is swept along the camera's shadow light
+   (.FOG +0x1C/+0x20 through (0,0,-1)) down to the plane 2 m under the figure's root, and wherever the scene's own
+   surfaces fall inside a volume the frame loses floor(56 x darkness/128) per channel (.FOG +0x18), hard-edged, no blur,
+   no fog, at most 16 figures. The game counts in a colour page; here the stencil buffer counts. OURS: the volume is
+   built while a figure is drawn and applied to the room before the figures the next frame (one frame late), so figures
+   never darken themselves (the game's packet order there is UNREAD); enemies other than type 1 get none (the game gives
+   most of them the blob, radii not matched yet). Axis order of the light INFERRED. */
+let SHV=[],SHN=0;const SH_SKIP=new Set([40,41,42,43,44,45,46,47,48,49,50,51,52,57,58]);
+function shadowVol(F,o,W,yaw,k,cls){const m=S.fogBy,fg=m&&m.get(+o.room),rec=fg&&fg.rec;if(!rec||rec.length<24||SHN>=16)return;
+  const me=(typeof liveMeSlot!=='undefined'?liveMeSlot:0)+1;let sh;
+  if(cls==='p'){const k_=Object.keys(S.players).find(x=>S.players[x]===o);sh=(rec[20]>>(+k_===me?0:2))&3}else sh=(rec[20]>>(cls==='n'?4:6))&3;
+  if(sh!==0||!rec[21])return;if(cls==='e'&&(o.type!==1||SH_SKIP.has(+o.var)))return;
+  const P=S.IX&&S.IX.shadow&&S.L&&S.IX.shadow[S.L.disc];if(!P)return;const key=cls==='p'&&/^p\d\d$/.test(F.key||'')?'00'+F.key.slice(1):'0000',boxes=P[key];if(!boxes)return;
+  const t=a=>a*2*Math.PI/65536,ax=t(rec[22]),ay=t(rec[23]),L=[-Math.cos(ax)*Math.sin(ay),Math.sin(ax),-Math.cos(ax)*Math.cos(ay)];if(Math.abs(L[1])<.02)return;
+  const cy=Math.cos(yaw),sy=Math.sin(yaw),u=1/S.Q,root=W[0]?W[0].p[1]:0,plane=o.y+(root*k-200)*u;SHN++;
+  const wp=(x,y,z)=>{x*=k;y*=k;z*=k;return[o.x+(x*cy+z*sy)*u,o.y+y*u,o.z+(-x*sy+z*cy)*u]};
+  for(const b of boxes){const w=W[b[0]];if(!w)continue;const C=[];for(let i=0;i<8;i++){const vx=b[1+3*i],vy=b[2+3*i],vz=b[3+3*i];const v=mv(w.R,[vx,vy,vz]);C.push(wp(v[0]+w.p[0],v[1]+w.p[1],v[2]+w.p[2]))}
+    const Pj=C.map(v=>{const tt=(plane-v[1])/L[1];return[v[0]+tt*L[0],plane,v[2]+tt*L[2]]});
+    const all=C.concat(Pj),cen=[0,1,2].map(j=>all.reduce((s_,v)=>s_+v[j],0)/16),bc=[0,1,2].map(j=>C.reduce((s_,v)=>s_+v[j],0)/8);
+    const e=[0,1,2].map(j=>Pj[0][j]-C[0][j]);   /* the sweep direction */
+    const faces=[[0,1,2,3],[7,6,5,4]];for(let i=0;i<4;i++){const j=(i+1)%4;faces.push([i,j,4+j,4+i])}
+    const tri=(a,b_,c)=>{const n=[(b_[1]-a[1])*(c[2]-a[2])-(b_[2]-a[2])*(c[1]-a[1]),(b_[2]-a[2])*(c[0]-a[0])-(b_[0]-a[0])*(c[2]-a[2]),(b_[0]-a[0])*(c[1]-a[1])-(b_[1]-a[1])*(c[0]-a[0])];
+      const d=n[0]*((a[0]+b_[0]+c[0])/3-cen[0])+n[1]*((a[1]+b_[1]+c[1])/3-cen[1])+n[2]*((a[2]+b_[2]+c[2])/3-cen[2]);if(d<0)SHV.push(...a,...c,...b_);else SHV.push(...a,...b_,...c)};
+    const lit=faces.map(f=>{const a=C[f[0]],b_=C[f[1]],c=C[f[2]],n=[(b_[1]-a[1])*(c[2]-a[2])-(b_[2]-a[2])*(c[1]-a[1]),(b_[2]-a[2])*(c[0]-a[0])-(b_[0]-a[0])*(c[2]-a[2]),(b_[0]-a[0])*(c[1]-a[1])-(b_[1]-a[1])*(c[0]-a[0])];
+      const fc=[0,1,2].map(j=>(C[f[0]][j]+C[f[2]][j])/2),out=(fc[0]-bc[0])*n[0]+(fc[1]-bc[1])*n[1]+(fc[2]-bc[2])*n[2],s_=out<0?-1:1;return s_*(n[0]*e[0]+n[1]*e[1]+n[2]*e[2])<0});
+    const ec=new Map();faces.forEach((f,fi)=>{if(!lit[fi])return;tri(C[f[0]],C[f[1]],C[f[2]]);tri(C[f[0]],C[f[2]],C[f[3]]);tri(Pj[f[0]],Pj[f[1]],Pj[f[2]]);tri(Pj[f[0]],Pj[f[2]],Pj[f[3]]);
+      for(let q=0;q<4;q++){const a=f[q],b_=f[(q+1)%4],key_=a<b_?a+','+b_:b_+','+a;ec.set(key_,(ec.get(key_)||0)+1)}});
+    for(const[key_,c]of ec){if(c!==1)continue;const[a,b_]=key_.split(',').map(Number);tri(C[a],C[b_],Pj[b_]);tri(C[a],Pj[b_],Pj[a])}}
+  S.shDark=rec[21]}
+function drawShadows(){const V=SHV,d=S.shDark||0;SHV=[];SHN=0;S.shN=V.length/9;if(!V.length||!d||!FP)return;
+  useFlat(false);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.depthMask(false);gl.colorMask(false,false,false,false);gl.disable(gl.CULL_FACE);
+  gl.enable(gl.STENCIL_TEST);gl.clearStencil(0);gl.clear(gl.STENCIL_BUFFER_BIT);gl.stencilFunc(gl.ALWAYS,0,255);
+  gl.stencilOpSeparate(gl.FRONT,gl.KEEP,gl.KEEP,gl.INCR_WRAP);gl.stencilOpSeparate(gl.BACK,gl.KEEP,gl.KEEP,gl.DECR_WRAP);
+  flatDyn(V,gl.TRIANGLES,[0,0,0],1);
+  gl.colorMask(true,true,true,true);gl.stencilFunc(gl.NOTEQUAL,0,255);gl.stencilOp(gl.KEEP,gl.KEEP,gl.KEEP);gl.disable(gl.DEPTH_TEST);
+  gl.uniformMatrix4fv(FP.uM,false,[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);gl.enable(gl.BLEND);gl.blendEquation(gl.FUNC_REVERSE_SUBTRACT);gl.blendFuncSeparate(gl.ONE,gl.ONE,gl.ZERO,gl.ONE);
+  const s_=Math.floor(56*d/128)/255;flatDyn([-1,-1,0,1,-1,0,1,1,0,-1,-1,0,1,1,0,-1,1,0],gl.TRIANGLES,[s_,s_,s_],1);
+  gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.STENCIL_TEST);gl.enable(gl.DEPTH_TEST);gl.depthMask(true);
+  gl.uniformMatrix4fv(FP.uM,false,MAT);if(RP)gl.useProgram(RP.p)}
 function grpDraw(r,g,c,a){if(!g.gcg){flat(g.gc,gl.LINES,c,a);return}const E=evEnv();for(const k in g.gcg)if(grpOn(E,r.no,g.v,+k))flat(g.gcg[k],gl.LINES,c,a)}
 function drawLive(P,f,t){
   const U=v=>v/S.Q,ln={},labels=[],bars=[],add=(col,a,...seg)=>{const k=col+'|'+a;(ln[k]||(ln[k]=[])).push(...seg)};
@@ -19216,13 +19453,13 @@ function drawLive(P,f,t){
     const near=inF,a=(e.face||0)/65536*Math.PI*2,y=e.y+U(2),F=figFor('e',e.type,e.var),num=typeof liveEnNum!=='undefined'?liveEnNum['e'+k]:null;
     e.sx=null;const top=P(e.x,e.y+U(F?F.h*(e.sc||1)+15:130),e.z);if(top){e.sx=top[0];e.sy=top[1]}
     const rr=U((LIVE_STILL[e.type]||(typeof LIVE_SHOT!=='undefined'&&LIVE_SHOT[e.type]))?20:35);   /* v15.21: a claymore's ring fits the claymore */
-    if(F&&near&&scrH(P,e)>=26){drawFig(F,e,a,red,t);useFlat(false);ring(e.x,y,e.z,rr,red,dy?.2:.6)}
+    if(F&&near&&scrH(P,e)>=26){drawFig(F,e,a,red,t,'e');useFlat(false);ring(e.x,y,e.z,rr,red,dy?.2:.6)}
     else{ring(e.x,y,e.z,rr,red,dy?.2:near?1:.35);if(!dy){const fx=Math.sin(a),fz=Math.cos(a);add(red,near?1:.35,e.x,y,e.z,e.x+fx*U(70),y,e.z+fz*U(70));add(red,near?1:.35,e.x,e.y,e.z,e.x,e.y+U(120),e.z)}}   /* v15.26: a far corpse reads as one */
     if(top&&near&&!dy){if(e.max>1&&e.hp!=null&&e.max<32767)bars.push([top,e.hp/e.max]);const nm=e.boss?String(e.boss).toUpperCase():num?String(num):'';if(nm)labels.push([nm,top[0],top[1]-10,'#e8735f'])/* small red text: the drafts' --redtx, not defined at :root */}}
-  for(const k in S.players){const p=S.players[k];if(p.gone||!place(p,t)||p.y==null)continue;if(S.gcRoom!=null&&+p.room!==S.gcRoom){p.sx=null;continue}gait(p,t);const col=(typeof LIVE_SLOT!=='undefined'?LIVE_SLOT[k-1]:null)||css('--teal'),F=figFor('p',p.name);
+  for(const k in S.players){const p=S.players[k];if(p.gone||!place(p,t)||p.y==null)continue;if(S.gcRoom!=null&&+p.room!==S.gcRoom){p.sx=null;continue}gait(p,t);const col=(typeof LIVE_SLOT!=='undefined'?LIVE_SLOT[k-1]:null)||css('--teal'),F=figFor('p',p.name,p.co);
     if(F){const lo=p.mot&&p.mot.lo;if(lo!=null&&lo<100){const hb=p.hb!=null&&S.enemies[p.hb+1];if(hb&&hb.type!=null)p.grab=hb.type;else if(p.grab==null){let bd=1e9;for(const j in S.enemies){const e=S.enemies[j];if(!e.alive||e.prop||e.x==null||+e.room!==+p.room)continue;const d=Math.hypot(e.x-p.x,e.z-p.z);if(d<bd){bd=d;p.grab=e.type}}}}else p.grab=null;F.g=p.grab}doorWatch(p,F,t);
     const top=P(p.x,p.y+U(F?F.h+20:180),p.z);p.sx=top?top[0]:null;p.sy=top?top[1]:null;
-    if(F&&scrH(P,p)>=26){const yaw=p.face!=null?p.face/65536*Math.PI*2:(p.mvh||0);drawFig(F,p,yaw,col,t);useFlat(false);ring(p.x,p.y+U(3),p.z,U(45),col,.8)}
+    if(F&&scrH(P,p)>=26){const yaw=p.face!=null?p.face/65536*Math.PI*2:(p.mvh||0);drawFig(F,p,yaw,col,t,'p');useFlat(false);ring(p.x,p.y+U(3),p.z,U(45),col,.8)}
     else{ring(p.x,p.y+U(3),p.z,U(45),col,1);add(col,1,p.x,p.y,p.z,p.x,p.y+U(170),p.z);if(top)labels.push(['•',top[0],top[1],col,Math.max(3,Math.min(7,f*U(40)/top[2]))])}
     if(top)labels.push([String(p.name||'P'+k).toUpperCase(),top[0],top[1]-8,col])}
   /* v15.38: the scenario NPCs, in the page's text tone (neither a survivor's colour nor the threat red), by the creatures'
@@ -19233,7 +19470,7 @@ function drawLive(P,f,t){
     const F=figFor('n',n.id);
     if(F){const lo=n.mot&&n.mot.lo;if(lo!=null&&lo<100){if(n.grab==null){let bd=1e9;for(const j in S.enemies){const e=S.enemies[j];if(!e.alive||e.prop||e.x==null||+e.room!==+n.room)continue;const d=Math.hypot(e.x-n.x,e.z-n.z);if(d<bd){bd=d;n.grab=e.type}}}}else n.grab=null;F.g=n.grab}
     const top=P(n.x,n.y+U(F?F.h*(n.sc||1)+20:180),n.z);n.sx=top?top[0]:null;n.sy=top?top[1]:null;
-    if(F&&inF&&scrH(P,n)>=26){drawFig(F,n,(n.face||0)/65536*Math.PI*2,nc,t);useFlat(false);ring(n.x,n.y+U(3),n.z,U(40),nc,.45)}
+    if(F&&inF&&scrH(P,n)>=26){drawFig(F,n,(n.face||0)/65536*Math.PI*2,nc,t,'n');useFlat(false);ring(n.x,n.y+U(3),n.z,U(40),nc,.45)}
     else{ring(n.x,n.y+U(3),n.z,U(40),nc,inF?.8:.3);add(nc,inF?.8:.3,n.x,n.y,n.z,n.x,n.y+U(170),n.z)}
     if(top&&inF)labels.push([(typeof NPC_NAMES!=='undefined'&&NPC_NAMES[n.id])||'NPC',top[0],top[1]-8,nc])}
   gfxDraw(t);   /* v15.28 */
@@ -19293,7 +19530,7 @@ function mount(){
       el.innerHTML='<canvas class="w3-gl" aria-hidden="true"></canvas><canvas class="w3-ov" aria-label="The level in 3D. Drag to turn, right-drag to pan, wheel to zoom, double-click a room, click a pin or count."></canvas><svg class="w3-pins"></svg>'+
         '<div class="w3-bar"><div class="w3-seg"><button data-k="follow">Follow</button><button data-k="gcam" title="See the followed player through the game\'s own fixed cameras, cutting between them as the game does">Game camera</button><button data-k="slice" title="Hide everything above the followed player\'s floor; floors below fade">Cut above</button></div>'+
         '<div class="w3-seg" data-x="view"><button data-v="plan" title="Walls cut at waist height, like a floor plan">Wires</button><button data-v="rooms" title="The game\'s own rooms, textured, with the walls on your side out of the way">Rooms</button></div>'+
-        '<div class="w3-seg"><button data-k="faces" title="The game never built the far side of props its fixed cameras never look at, such as the End of the Road mailbox, so from behind they show hollow in a turning view. On: those sides are filled, so props look solid from any angle (our fill, not from the game). Off: disc-accurate, sides open (Rooms view)">Faces</button><button data-k="glook" title="Rooms lit as the game lights them: its fog and room brightness for the camera you are under (Rooms view). Off: brighter, no fog">Game light</button><button data-k="light" title="Light mode: wires only, 15 frames a second, for older computers">Light</button><button data-k="reset">Whole level</button></div>'+
+        '<div class="w3-seg"><button data-k="faces" title="The game never built the far side of props its fixed cameras never look at, such as the End of the Road mailbox, so from behind they show hollow in a turning view. On: those sides are filled, so props look solid from any angle (our fill, not from the game). Off: disc-accurate, sides open (Rooms view)">Faces</button><button data-k="ps2" title="Game camera only: the 3D picture drawn at the game’s own 448 lines and scaled up, soft like the console’s output. Off: drawn at your screen’s full sharpness">PS2 output</button><button data-k="glook" title="Rooms lit as the game lights them: its fog and room brightness for the camera you are under (Rooms view). Off: brighter, no fog">Game light</button><button data-k="light" title="Light mode: wires only, 15 frames a second, for older computers">Light</button><button data-k="reset">Whole level</button></div>'+
         '<div class="w3-seg" data-x="it"><span class="w3-lb">Items</span><button data-it="live" title="Items as the run has them: with a live or recorded run, only those already available">Live</button><button data-it="before" title="The start of the run: items the level puts out later (after a phase, a key, a drawer, a Yes) are left out">Before</button><button data-it="after" title="Every item the level puts out later, drawn as if already there">After</button></div>'+
         '<div class="w3-seg" data-x="ev"><span class="w3-lb">Events</span><button data-ev="live" title="Rooms as the run has them: props moved, pieces shown or hidden and rooms changed by the level\'s events. With no run data, the start of the level">Live</button><button data-ev="before" title="Every room as it is at the start of the run, before any event">Before</button><button data-ev="after" title="Every room after its events: props moved into place, pieces swapped, rooms changed">After</button></div></div>'+
         '<div class="w3-help">Drag turn · right-drag pan · wheel zoom · double-click a room · click a pin or count</div><div class="w3-msg" hidden></div>';

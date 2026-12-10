@@ -277,13 +277,17 @@ _ANIM = None
 ANIM_CH = {'alpha': 'a', 'red': 'r', 'green': 'g', 'blue': 'b', 'uv_offset_u': 'u', 'uv_offset_v': 'v',
            'uv_scale_u': 'su', 'uv_scale_v': 'sv', 'uv_rotate': 'ur'}
 
+XF_CH = {'scale_x': 'sx', 'scale_y': 'sy', 'scale_z': 'sz', 'rot_x': 'rx', 'rot_y': 'ry', 'rot_z': 'rz',
+         'pos_x': 'px', 'pos_y': 'py', 'pos_z': 'pz'}
+
 
 def room_anim(sc, stem):
     """v2.3 (guide v15.64, fidelity-gaps.md #10): {set-1 mesh: animation} from the room's effect file
     (extract_room_effect_anim.py, DISC; record i drives set-1 mesh i). Each: t = [[channel, loop ticks, [[tick, value],
     ...]], ...] for the colour and texture channels (alpha, r g b 0-1; UV offset in texture widths, UV scale, UV rotation
-    in degrees), fb = [cols, rows, ticks a frame, start delay] for a flip-book. Not carried yet: the mesh transforms
-    (scale, rotation, position: fans, bobbing), the camera-driven UV offset (constant under a fixed camera)."""
+    in degrees), fb = [cols, rows, ticks a frame, start delay] for a flip-book. v2.5 (guide v15.66): x = the mesh
+    transform tracks [[channel, loop, keys]] (sx sy sz scale, rx ry rz degrees, px py pz cm), placed in the node's
+    frame by nw (added in the room loop). Not carried: the camera-driven UV offset (constant under a fixed camera)."""
     global _ANIM
     if _ANIM is None:
         p = XD / 'room-models' / 'room-effect-anim.json'
@@ -298,9 +302,31 @@ def room_anim(sc, stem):
              for x in e.get('tracks') or [] if x.get('animated') and x['channel'] in ANIM_CH]
         if t:
             a['t'] = t
+        x = [[XF_CH[k['channel']], k['loop_ticks'], [[q[0], round(q[1], 4)] for q in k['keys']]]
+             for k in e.get('tracks') or [] if k.get('animated') and k['channel'] in XF_CH]
+        if x:
+            a['x'] = x
         f = e.get('flipbook')
         if f:
             a['fb'] = [f['cols'], f['rows'], f['ticks_per_frame'], f['start_delay_ticks']]
+        # v2.6 (guide v15.68): Desperate Times' gas. Level task 3 (2.DAT 0x6FADD0, table 0x74EEB0, 15 rooms) fades exactly
+        # the records using r015_702.sld toward the room's gas flag (DISC, 12/10 trace). gas = 1; eye = 1 for the
+        # billboard ones (flag 0x10) whose node sits at the origin: the shell and domes hung on the camera (INFERRED).
+        sm = e.get('set1_mesh') or {}
+        if sc == '015' and 'r015_702.sld' in (sm.get('textures') or []):
+            a['gas'] = 1
+        # v2.8 (guide v15.70; 2.DAT spawn 0x546530, update 0x546a70, draw 0x345f48, DISC 12/10): record flag 0x10 pins
+        # the mesh to the camera eye (node pose dropped, keyed scale/rotation kept); flag 1 turns it to face the eye
+        # (bb 1: Ry(yaw) Rx(-pitch), node pose dropped; flags 1+2, bb 2: about y only, node pose kept); flag 4 (not with
+        # 0x10) offsets the UV by the camera angle, cu = [Fu, Fv].
+        fl = e.get('flags', 0)
+        if fl & 0x10:
+            a['eye'] = 1
+        elif fl & 1:
+            a['bb'] = 2 if fl & 2 else 1
+        cu = e.get('camera_uv')
+        if cu and not fl & 0x10:
+            a['cu'] = [cu['u_factor'], cu['v_factor']]
         if a:
             out[m] = a
     return out
@@ -430,6 +456,10 @@ def room_models(scs):
             nofog = fogless_meshes(stem)
             hideable = {k for ks in cam_masks(stem).values() for k in ks}
             anim = room_anim(sc, stem)
+            if len(r['sets']) > 1:   # v2.5: a moving mesh's node frame, world rotation (9) + position (3, pack units)
+                for nid, mi, R, T in r['sets'][1]['placed']:
+                    if mi in anim and any(k in anim[mi] for k in ('x', 'eye', 'bb', 'cu')):
+                        anim[mi]['nw'] = [round(c, 5) for c in R] + [round(c / Q, 3) for c in T]
             mvk = {}
             for dd in rr.get('doors') or []:
                 if dd.get('slot') is not None:
@@ -548,10 +578,11 @@ def fog_of(sc, no, var):
     # v2.2 (guide v15.63, figure lighting, fidelity-gaps.md #3): + figure ambient (.FOG +0x14), the camera's
     # directional light diffuse A (+0x24) and fill B (+0x34), 0-1, its two angles (+0x54/+0x58, 0x10000 a turn), the
     # camera-direction flag (+0x5C bit 0), the shadow kind word (+0x1A) and the projected shadow's darkness (+0x18).
-    # Indices 8-10 ambient, 11-13 A, 14-16 B, 17-18 angles, 19 flag, 20 shadow kind, 21 darkness. Older pages read 0-7.
+    # Indices 8-10 ambient, 11-13 A, 14-16 B, 17-18 angles, 19 flag, 20 shadow kind, 21 darkness, 22-23 the projected
+    # shadow's light angles (+0x1C/+0x20, 2.DAT 0x68DB10; v2.4, guide v15.65). Older pages read 0-7.
     return [[round(x['near'] / Q, 1), round(x['far'] / Q, 1), *x['fog'], *x['amb'], *x.get('amb2', [128, 128, 128]),
              *[round(c, 3) for c in x['light0'][0][:3]], *[round(c, 3) for c in x['light0'][1][:3]],
-             *x.get('dir', [0, 0]), x.get('dcam', 0), x.get('shadow', 0), x.get('sdark', 0)]
+             *x.get('dir', [0, 0]), x.get('dcam', 0), x.get('shadow', 0), x.get('sdark', 0), *x.get('ang', [0, 0])]
             if x['on'] else 0 for x in recs] or None
 
 
@@ -818,6 +849,32 @@ def variants(f, disc, base):
     return out
 
 
+def nyx_glow(disc, data):
+    """Nyx's core glow (guide v15.69, fidelity-gaps.md #10; DISC, 12/10 trace): while the core lives, 0x70F5E0 rewrites
+    the ambient colour of material 4 of E44_00 (record model+0x10; 60 faces of mesh 3, the heart's inside on node 50) as
+    grey 0.05 + 0.25 x opening + max(0.2 sin(phase), -0.05), the phase stepping 2 pi / 60 a frame. -> {m: mesh, f: [face
+    numbers in the figure's own face order]}, or None when the model's faces do not line up."""
+    import extract_models as em
+    import disc as _disc
+    try:
+        f = _disc._netbio(int(disc))
+    except Exception:
+        return None
+    top = {n: (o, s) for n, o, s in _disc.parse_afs(f, 0)}
+    ents = {n.upper(): (o, s) for n, o, s in _disc.parse_afs(f, top['romdata.afs'][0])}
+    if 'E44_00.NBD' not in ents:
+        return None
+    o, s = ents['E44_00.NBD']
+    f.seek(o)
+    m = em.parse(f.read(s))
+    for mi, me in enumerate(m['meshes']):
+        mids = me.get('mid') or []
+        fs = [i for i, x in enumerate(mids) if x == 4]
+        if fs and mi < len(data['meshes']) and len(data['meshes'][mi]['f']) == len(me['f']):
+            return {'m': mi, 'f': fs}
+    return None
+
+
 def figure(f, disc, seen):
     """(core, more): core = default model + the motions play runs most; more = every other id (survivors only).
     A survivor's core is its own plNN_pc_000 and any id seen in recorded play (any survivor); the page
@@ -1046,6 +1103,10 @@ def main():
             F, X = figure(f, disc, seen)
             if not F:
                 continue
+            if f['key'] == 'e44':   # v2.7 (guide v15.69): Nyx's core glow faces
+                gw = nyx_glow(disc, F['data'])
+                if gw:
+                    F['glow'] = gw
             n = put(PACK / 'fig' / f'{f["key"]}.{disc}.js', 'fig', f'{f["key"]}.{disc}', F)
             e = figs.setdefault(f['key'], dict(name=f['name'], kind=f['kind'], bytes={}, mot={}, more={}))
             e['bytes'][disc] = n
@@ -1087,7 +1148,10 @@ def main():
     demo_n = put(PACK / 'demo.js', 'demo', 'v1', load(demo)) if demo.is_file() else 0
     for L in levels:   # what loading the level with its placed creatures costs
         L['fig_bytes'] = sum(figs[by_type[t]]['bytes'].get(L['disc'], 0) for t in L['types'] if t in by_type)
+    # v2.4 (guide v15.65, fidelity-gaps.md #11): the shadow proxies (extract_shadow_proxies.py, DISC), per disc and file
+    shp = XD / 'models' / 'shadow-proxies.json'
     index = dict(v=1, ver=VER, q=Q, built=int(time.time()), levels=levels, figs=figs,
+                 **({'shadow': load(shp)} if shp.is_file() else {}),
                  byName=by_name, byType=by_type, types=names, demo='demo.js' if demo_n else None, npc=npc_pack())
     put(PACK / 'index.js', 'index', 'v1', index)
     if '--pack-only' not in sys.argv:   # --pack-only: the bridge's 3D pack (pack3d.py) has no page, only the pack

@@ -41,7 +41,7 @@ OUT = ROOT / 'extracted_data' / 'effects'
 # What the weapon code spawns (weapon-effects-disc.md): muzzle 10-15, 17, 19; hits 0, 1, 42, 69, 102, 120, 121, 132;
 # explosions 70, 75, 80; room hits 40, 43, 50; head burst 114, 115, floor splat 116, chunks 117; claymore 12 + 70.
 WEAPON_FX = [0, 1, 10, 11, 12, 13, 14, 15, 17, 19, 40, 42, 43, 50, 69, 70, 75, 80, 96, 102, 114, 115, 116, 117,
-             120, 121, 132]
+             120, 121, 132, 143, 144]   # 143/144: the stun spark (guide v15.67, 2.DAT 0x5B22E0)
 
 
 def pages(d):

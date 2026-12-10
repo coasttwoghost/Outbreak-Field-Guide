@@ -9,6 +9,7 @@ extracted_data/costumes.json
 extracted_data/door-graph.json
 extracted_data/item-tables/item_names.json
 extracted_data/models/enemy-model-table.json
+extracted_data/models/shadow-proxies.json
 extracted_data/motions/attack-motions.json
 extracted_data/motions/seen-in-play.json
 extracted_data/npc-entities.json
