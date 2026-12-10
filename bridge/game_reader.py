@@ -43,7 +43,7 @@ LAYOUT = {
         roster=0x71A030,
         p=dict(hp=0x544, maxhp=0x546, ctype=0xB98, status=0xBA0, virus=0xBAC,
                nameid=0xBB4, antivirus=0xBB6, speed=0xBC0, power=0xBC4,
-               equipped=0xC7C, inventory=0xC84, bleed=0xC5A, act=0x54F),
+               equipped=0xC7C, inventory=0xC84, bleed=0xC5A, act=0x54F, costume=0xBBC),
         file2_only=False,
     ),
     2: dict(
@@ -56,7 +56,7 @@ LAYOUT = {
         roster=0x760630,
         p=dict(hp=0x540, maxhp=0x542, ctype=0xBB0, status=0xBB8, virus=0xBC4,
                nameid=0xBC8, antivirus=0xBCA, speed=0xBD8, power=0xBDC,
-               equipped=0xC8C, inventory=0xC94, bleed=0xC6A, act=0x54B),
+               equipped=0xC8C, inventory=0xC94, bleed=0xC6A, act=0x54B, costume=0xBD0),
         file2_only=True,
     ),
 }
@@ -285,6 +285,9 @@ class GameReader:
                 # type here. Human players were always their type anyway.
                 "name": name,
                 "nameID": b[P["nameid"]],
+                # 12/10 (guide v15.62): the outfit, the model file's _vv (P<cc>_<vv>.NBD: 0 NORMAL, 1 B ... 4 E). DISC: the
+                # model loader File 2 ELF 0x1A9E60 / File 1 0x1A9A5C reads it here; _reference/collision/fidelity-gaps.md #1
+                "costume": b[P["costume"]],
                 "virus": _f(virus),
                 "size": _f(_u("<f", b, P_COMMON["size"])),
                 "speed": _f(_u("<f", b, P["speed"])),

@@ -273,6 +273,90 @@ def unlit_meshes(stem):
     return out
 
 
+_ANIM = None
+ANIM_CH = {'alpha': 'a', 'red': 'r', 'green': 'g', 'blue': 'b', 'uv_offset_u': 'u', 'uv_offset_v': 'v',
+           'uv_scale_u': 'su', 'uv_scale_v': 'sv', 'uv_rotate': 'ur'}
+
+
+def room_anim(sc, stem):
+    """v2.3 (guide v15.64, fidelity-gaps.md #10): {set-1 mesh: animation} from the room's effect file
+    (extract_room_effect_anim.py, DISC; record i drives set-1 mesh i). Each: t = [[channel, loop ticks, [[tick, value],
+    ...]], ...] for the colour and texture channels (alpha, r g b 0-1; UV offset in texture widths, UV scale, UV rotation
+    in degrees), fb = [cols, rows, ticks a frame, start delay] for a flip-book. Not carried yet: the mesh transforms
+    (scale, rotation, position: fans, bobbing), the camera-driven UV offset (constant under a fixed camera)."""
+    global _ANIM
+    if _ANIM is None:
+        p = XD / 'room-models' / 'room-effect-anim.json'
+        _ANIM = load(p)['rooms'] if p.is_file() else {}
+    out = {}
+    for e in (_ANIM.get(f'{sc}/e{stem[1:]}.bin') or {}).get('effects') or []:
+        m = (e.get('set1_mesh') or {}).get('mesh')
+        if m is None:
+            continue
+        a = {}
+        t = [[ANIM_CH[x['channel']], x['loop_ticks'], [[k[0], round(k[1], 4)] for k in x['keys']]]
+             for x in e.get('tracks') or [] if x.get('animated') and x['channel'] in ANIM_CH]
+        if t:
+            a['t'] = t
+        f = e.get('flipbook')
+        if f:
+            a['fb'] = [f['cols'], f['rows'], f['ticks_per_frame'], f['start_delay_ticks']]
+        if a:
+            out[m] = a
+    return out
+
+
+def fogless_meshes(stem):
+    """v2.1 (guide v15.59, 12/09): {(set, mesh)} drawn with fog off: draw-state word 8 = 1 (3,580 of 55,448 room
+    meshes). DISC: the packet builder ORs FGE into PRIM only when the mesh's flags & 0x18000 == 0x8000, and w8 = 1
+    clears 0x8000 (File 2 0x18a220-0x18a448; the no-fog VU program 0x19). _reference/collision/fidelity-gaps.md #5."""
+    unlit_meshes(stem)
+    out = set()
+    for si, st in enumerate(_DS.get(stem) or []):
+        for key, ms in st.items():
+            if key != 'none' and int(key.split(',')[7]) == 1:
+                out.update((si, m) for m in ms)
+    return out
+
+
+_CN = None
+
+
+def cam_masks(stem):
+    """v2.1 (guide v15.59, 12/09): per camera n of this room variant, the set-0 meshes it does not draw. DISC: each
+    camera's 128-bit mask (.rdt section 0 +0xE4) is copied at the cut into bit 0 of every room-model slot's state
+    byte (2.DAT 0x595124-0x59518c), and the draw gate (BIN/0.DAT 0x345424) skips a slot whose bit 0 is clear; slot =
+    the set-0 mesh index (ELF 0x1d96e8 counts AMO chunk 2). Slot k is byte k >> 3, bit k & 7 of the stored mask.
+    753 of 3,069 cameras hide at least one mesh; most sit behind or at the lens (a locker door in Underbelly's Break
+    room hides from the in-locker cameras). _reference/collision/fidelity-gaps.md #6."""
+    global _CN
+    if _CN is None:
+        f = XD / 'room-cameras-nav.json'
+        _CN = load(f)['scenarios'] if f.is_file() else {}
+    r = (_CN.get(stem[1:4]) or {}).get(stem + '.rdt') or {}
+    out = {}
+    for n, c in enumerate(r.get('cameras') or []):
+        b = bytes.fromhex(c.get('mask') or '')
+        hid = [k for k in range(len(b) * 8) if not (b[k >> 3] >> (k & 7)) & 1]
+        if hid:
+            out[n] = hid
+    return out
+
+
+_CO = None
+
+
+def cam_ops(sc, no, var):
+    """v2.1 (guide v15.59, 12/09): the room scripts' camera switches (extract_camera_ops.py, DISC handlers 0x10-0x15)
+    for one room variant: ({camera n: on/off ops}, [[conds, n forced / -1 released]])."""
+    global _CO
+    if _CO is None:
+        f = XD / 'scripts' / 'camera-ops.json'
+        _CO = load(f)['scenarios'] if f.is_file() else {}
+    r = (_CO.get(sc) or {}).get(f'{no:02d}{var:02d}') or {}
+    return r.get('cams') or {}, r.get('force') or []
+
+
 def prop_faces(pts, tris):
     """v1.9 (guide v15.24): per triangle, True when its welded piece is a prop (under 2.5 m on every axis). The game
     leaves out the faces of a prop its fixed cameras never see (End of the Road's mailbox and newspaper box, r0065300:
@@ -343,6 +427,9 @@ def room_models(scs):
             pos, uv, col, groups, texi = [], [], [], defaultdict(list), {}
             rr = ((ro['scenarios'].get(sc) or {}).get('rooms') or {}).get(stem[4:8]) or {}
             unlit = unlit_meshes(stem)
+            nofog = fogless_meshes(stem)
+            hideable = {k for ks in cam_masks(stem).values() for k in ks}
+            anim = room_anim(sc, stem)
             mvk = {}
             for dd in rr.get('doors') or []:
                 if dd.get('slot') is not None:
@@ -391,7 +478,7 @@ def room_models(scs):
                             mat = erm.material_of(me, si)
                             tex = erm.texture_name(r, st, mat, sld)
                             glow = mat is not None and mat < len(st['materials']) and st['materials'][mat]['kind'] == 18
-                            mg[(tex or '', glow, see_through(me), (si_, mi) not in unlit)] += [a, b, c]
+                            mg[(tex or '', glow, see_through(me), (si_, mi) not in unlit, (si_, mi) in nofog)] += [a, b, c]
                         movers.append(dict(mvk[mi], slot=mi, pr=[round(x, 6) for x in par], r=[round(x, 6) for x in nd['r']],
                                            s=[round(x, 6) for x in nd['s']], t=[round(x / Q, 3) for x in T], pos=mp, uv=mu, col=mc, g=mg))
                         continue
@@ -408,7 +495,12 @@ def room_models(scs):
                         mat = erm.material_of(me, si)
                         tex = erm.texture_name(r, st, mat, sld)
                         glow = mat is not None and mat < len(st['materials']) and st['materials'][mat]['kind'] == 18
-                        groups[(tex or '', glow, see_through(me), (si_, mi) not in unlit, pf)] += [base + a, base + b, base + c]
+                        hm = mi if si_ == 0 and mi in hideable else -1   # v2.1: a mesh some camera hides keeps its own group
+                        # v2.1: a see-through mesh keeps its own groups, in the disc's mesh order (dicts keep insertion
+                        # order), so the guide's see-through pass draws them in the game's order (fidelity-gaps.md #8)
+                        so = (si_, mi) if see_through(me) else None
+                        an = mi if si_ == 1 and mi in anim else -1   # v2.3: an animated set-1 mesh keeps its own group
+                        groups[(tex or '', glow, see_through(me), (si_, mi) not in unlit, pf, (si_, mi) in nofog, hm, so, an)] += [base + a, base + b, base + c]
             for tex, *_ in list(groups) + [kk for m_ in movers for kk in m_['g']]:
                 if tex and tex not in texi:
                     png = out / 't' / (re.sub(r'[^A-Za-z0-9_.-]', '_', tex) + '.png')
@@ -431,10 +523,11 @@ def room_models(scs):
                 n_ = len(m_['pos']) // 3
                 mv.append({k: m_[k] for k in m_ if k not in ('pos', 'uv', 'col', 'g')} | dict(
                     nv=n_, pos=b64('<%df', m_['pos']), uv=b64('<%df', m_['uv']), col=base64.b64encode(bytes(m_['col'])).decode(),
-                    groups=[[texi.get(t), b64('<%dH', ix), 1 if g else 0, 1 if b_ else 0, 1 if l_ else 0] for (t, g, b_, l_), ix in m_['g'].items()]))
+                    groups=[[texi.get(t), b64('<%dH', ix), 1 if g else 0, 1 if b_ else 0, 1 if l_ else 0, 0, 1 if nf else 0] for (t, g, b_, l_, nf), ix in m_['g'].items()]))
             put(dst, 'rm', stem, dict(nv=nv, pos=b64('<%df', pos), uv=b64('<%df', uv), col=base64.b64encode(bytes(col)).decode(),
-                                      u32=nv >= 65536, groups=[[texi.get(t), b64(fmt, ix), 1 if g else 0, 1 if b_ else 0, 1 if l_ else 0, 1 if pf else 0] for (t, g, b_, l_, pf), ix in groups.items()],
-                                      **({'mv': mv} if mv else {})))
+                                      u32=nv >= 65536, groups=[[texi.get(t), b64(fmt, ix), 1 if g else 0, 1 if b_ else 0, 1 if l_ else 0, 1 if pf else 0, 1 if nf else 0, hm, an] for (t, g, b_, l_, pf, nf, hm, _so, an), ix in groups.items()],
+                                      **({'mv': mv} if mv else {}),
+                                      **({'an': {str(k): v for k, v in anim.items()}} if anim else {})))
             n += 1
         print(f'  room models {sc}: {n} written, {len(rooms)} in all ({time.time() - t0:.0f} s)')
 
@@ -452,7 +545,28 @@ def fog_of(sc, no, var):
         _FOG = load(p)['scenarios'] if p.is_file() else {}
     e = ((_FOG.get(sc) or {}).get(f'r{sc}{no:02d}{var:02d}') or {}).get('fog') or {}
     recs = e.get('records') or []
-    return [[round(x['near'] / Q, 1), round(x['far'] / Q, 1), *x['fog'], *x['amb']] if x['on'] else 0 for x in recs] or None
+    # v2.2 (guide v15.63, figure lighting, fidelity-gaps.md #3): + figure ambient (.FOG +0x14), the camera's
+    # directional light diffuse A (+0x24) and fill B (+0x34), 0-1, its two angles (+0x54/+0x58, 0x10000 a turn), the
+    # camera-direction flag (+0x5C bit 0), the shadow kind word (+0x1A) and the projected shadow's darkness (+0x18).
+    # Indices 8-10 ambient, 11-13 A, 14-16 B, 17-18 angles, 19 flag, 20 shadow kind, 21 darkness. Older pages read 0-7.
+    return [[round(x['near'] / Q, 1), round(x['far'] / Q, 1), *x['fog'], *x['amb'], *x.get('amb2', [128, 128, 128]),
+             *[round(c, 3) for c in x['light0'][0][:3]], *[round(c, 3) for c in x['light0'][1][:3]],
+             *x.get('dir', [0, 0]), x.get('dcam', 0), x.get('shadow', 0), x.get('sdark', 0)]
+            if x['on'] else 0 for x in recs] or None
+
+
+def lig_of(sc, no, var):
+    """v2.2 (guide v15.63): the room variant's .LIG set 0, the set every room script selects (op 0x20, DISC), for the
+    figure lights: [x, y, z (cm, as on disc), radius (cm), falloff, A r g b, B r g b] each, lights with falloff <= 0
+    skipped as the loader does (0x68d870). fidelity-gaps.md #3."""
+    fog_of(sc, no, var)
+    e = ((_FOG.get(sc) or {}).get(f'r{sc}{no:02d}{var:02d}') or {}).get('lig') or {}
+    sets = e.get('sets') or []
+    if not sets:
+        return None
+    out = [[*x['pos'], x['r'], x['k'], *[round(c, 3) for c in x['a']], *[round(c, 3) for c in x['b']]]
+           for x in sets[0].get('lights') or [] if x.get('k', 0) > 0]
+    return out or None
 
 
 def scripts(sc):
@@ -512,6 +626,18 @@ def cams_nav(cn, sc):
                                  b=[fz(p) for p in c['box']], r=[fz(p) for p in rl],
                                  c=[fz(p) if p and None not in p else None for p in cv] if c['type'] == 8 else None,
                                  ch=c['chain'] if c['type'] == 8 else None)
+                # v2.1 (guide v15.59): hm the set-0 meshes this camera does not draw (cam_masks), on / fo the room
+                # scripts' switches for it (cam_ops; evRun format: on starts on, fo starts not forced)
+                b = bytes.fromhex(c.get('mask') or '')
+                hm = [k for k in range(len(b) * 8) if not (b[k >> 3] >> (k & 7)) & 1]
+                if hm:
+                    rec['gc']['hm'] = hm
+                cops, force = cam_ops(sc, no, var)
+                if cops.get(str(i)):
+                    rec['gc']['on'] = cops[str(i)]
+                fo = [[cd, 1 if n_ == i else 0] for cd, n_ in force if n_ in (i, -1)]
+                if any(v for _, v in fo):
+                    rec['gc']['fo'] = fo
             cams[no].append(rec)
         if r.get('navigation') and not any(n['var'] == var for n in nav[no]):
             nav[no].append(dict(var=var, p=[q(w['pos']) for w in r['navigation']],
@@ -554,7 +680,8 @@ def level(sc, sp, geo, cn, dg, placements):
                            ol=q(outline(fb + [t for k in fg for t in fg[k]])), sb=q(sb), st=q(st), fb=q(fb2), ft=q(ft),
                            dc=q(dc), gc=q(gc), m=model_of(sc, r['no'], int(v['var'])),
                            **({'gcg': {str(k): x for k, x in gcg.items() if x}, 'cg': cg} if cg else {}),
-                           **({'fog': fg_} if (fg_ := fog_of(sc, r['no'], int(v['var']))) else {})))
+                           **({'fog': fg_} if (fg_ := fog_of(sc, r['no'], int(v['var']))) else {}),
+                           **({'lig': lg_} if (lg_ := lig_of(sc, r['no'], int(v['var']))) else {})))
         ys = [t[i] for t in r['variants'][0].get('floor', {}).get('tris', []) for i in (2, 5, 8)]
         gt = q([c for v in r['variants'] for t in v.get('floor', {}).get('tris', []) for c in t[1:]])
         df = next((x['floor'] for x in geo.get(sc, {}).get('rooms', []) if x['no'] == r['no']), None)
@@ -669,8 +796,9 @@ def model_data(mk):
 
 
 def variant_of(mk):
-    """e33_01 / e33_01.f1 -> 1: the NBD's variant number, the disc placement's appearance variant (+0x03)."""
-    m = re.match(r'^e\d\d_(\d\d)', mk)
+    """e33_01 / e33_01.f1 -> 1: the NBD's variant number, the disc placement's appearance variant (+0x03).
+    12/10 (guide v15.62): p05_02 -> 2 too, a survivor's costume (player record +0xBD0 / +0xBBC, DISC; fidelity-gaps.md #1)."""
+    m = re.match(r'^[ep]\d\d_(\d\d)', mk)
     return int(m.group(1)) if m else None
 
 
@@ -932,6 +1060,13 @@ def main():
                     e.setdefault('vmap', {})[disc] = vm
                 if sc:
                     e.setdefault('scale', {})[disc] = sc
+                for va, md in sorted(variants(f, disc, F['data']).items()):
+                    vb = put(PACK / 'fig' / f'{f["key"]}.{disc}.v{va:02d}.js', 'fig', f'{f["key"]}.{disc}.v{va:02d}',
+                             dict(key=f['key'], kind=f['kind'], data=md, mot=[], blocks=[], more=False))
+                    e.setdefault('vars', {}).setdefault(disc, {})[str(va)] = vb
+            if f['kind'] == 'survivor':
+                # 12/10 (guide v15.62): each other costume, model only, drawn on the survivor's own motions (the page
+                # picks it from the bridge's player "costume"); the same files and loader as a creature's variants
                 for va, md in sorted(variants(f, disc, F['data']).items()):
                     vb = put(PACK / 'fig' / f'{f["key"]}.{disc}.v{va:02d}.js', 'fig', f'{f["key"]}.{disc}.v{va:02d}',
                              dict(key=f['key'], kind=f['kind'], data=md, mot=[], blocks=[], more=False))

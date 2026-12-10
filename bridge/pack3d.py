@@ -403,7 +403,7 @@ def tables() -> list[str]:
     return [x.strip() for x in f.read_text(encoding="utf-8").splitlines() if x.strip() and not x.startswith("#")]
 
 
-CAM_KEYS = ("type", "angles", "zone", "eye", "target", "fog", "box", "rails", "axes", "roll", "curve", "chain", "prio")
+CAM_KEYS = ("type", "angles", "zone", "eye", "target", "fog", "box", "rails", "axes", "roll", "curve", "chain", "prio", "mask")   # mask: the camera's hidden meshes (cam_masks, 12/10)
 
 
 def table_bytes(rel: str) -> bytes:

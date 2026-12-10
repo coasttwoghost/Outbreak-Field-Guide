@@ -2343,7 +2343,7 @@ def fill_players(snap: dict, ours: dict):
     for p in snap.get("players") or []:
         o = mine.get(p.get("slot")) if p else None
         if o:
-            for k in ("facing", "motion", "motionLoop", "motionBlend", "motionLen", "wflag", "wact"):   # 12/01: + motionBlend
+            for k in ("facing", "motion", "motionLoop", "motionBlend", "motionLen", "wflag", "wact", "costume"):   # 12/01: + motionBlend; 12/10 + costume
                 if p.get(k) is None and o.get(k) is not None:
                     p[k] = o[k]
     # 12/06: the scenario flag bank too. Only our reader has it (game_reader SCN_FLAGS), so in
@@ -2705,6 +2705,10 @@ class RecReplay:
                 # +0xC7C File 1) and, 0x2C on, the equipped item's attack id (item definition +0x0F); a rec
                 # has no item-instance table, so the attack id names the item (HELD_ITEM). Matched the
                 # watch file's decoded inventory 13 of 13 on the 11/28 End of the Road run.
+                # 12/10 (guide v15.62): the outfit, P<cc>_<vv>.NBD's _vv (game_reader "costume", DISC)
+                co_at = {2: 0xBD0, 1: 0xBBC}.get(file)
+                if co_at and len(rec) > co_at and rec[co_at] < 5:
+                    p["costume"] = rec[co_at]
                 eq_at = EQUIPPED_AT.get(file)
                 if eq_at and len(rec) > eq_at + 0x2E:
                     p["equipped"] = rec[eq_at]

@@ -17,8 +17,10 @@ extracted_data/room-cameras-nav.json
 extracted_data/room-models/draw-states.json
 extracted_data/room-models/fog-lights.json
 extracted_data/room-models/index.json
+extracted_data/room-models/room-effect-anim.json
 extracted_data/room-names.json
 extracted_data/room-objects.json
+extracted_data/scripts/camera-ops.json
 extracted_data/scripts/r001.txt
 extracted_data/scripts/r002.txt
 extracted_data/scripts/r006.txt
