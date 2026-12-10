@@ -439,8 +439,8 @@ def table_bytes(rel: str) -> bytes:
 def write_tables_zip(dest: Path) -> int:
     """package.py: the decoded tables the chain reads, from the repo, trimmed, into one zip (LZMA: about 0.5 MB)."""
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_LZMA) as z:
-        for rel in tables():
-            z.writestr(rel, table_bytes(rel))
+        for rel in tables():        # fixed timestamps, so unchanged tables give a byte-identical zip
+            z.writestr(zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0)), table_bytes(rel), zipfile.ZIP_LZMA)
     return dest.stat().st_size
 
 

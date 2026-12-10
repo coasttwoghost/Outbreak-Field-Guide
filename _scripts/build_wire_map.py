@@ -251,7 +251,11 @@ def see_through(me):
     """v1.8 (guide v15.19): a mesh drawn see-through, by its vertex alpha (type 11 +12, 255 = solid). Shadow, dirt and
     smoke layers lie over a solid base with alpha fading to 0 at their edges (Desperate Times rooftop r0150800, End of
     the Road r0065300); drawn solid they paint the base black. See _docs/room-models.md "Draw modes"."""
-    return any(c[3] < 254.5 for c in me['col'])
+    # cached on the mesh: the callers ask once per triangle (12/10: 135 s of a 157 s room build on scenario 010)
+    v = me.get('_st')
+    if v is None:
+        v = me['_st'] = any(c[3] < 254.5 for c in me['col'])
+    return v
 
 
 _DS = None
@@ -796,6 +800,12 @@ def fx_pack(sc):
 
 def rnd(x):
     """Floats to 4 decimals (radians and cm: far below what shows), to keep the pack small."""
+    # 12/10: one pass per list, recursing only into lists (67 M calls -> a few k; output identical)
+    t = type(x)
+    if t is float:
+        return round(x, 4)
+    if t is list:
+        return [round(y, 4) if type(y) is float else rnd(y) if type(y) is list else y for y in x]
     if isinstance(x, float):
         return round(x, 4)
     if isinstance(x, list):
