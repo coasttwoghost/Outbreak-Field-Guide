@@ -212,6 +212,23 @@ def rigid_local(doc):
             me['local'] = 1
 
 
+# 12/11 (survivor-faces, DISC both files, mips-re-notes.md "2026-12-11"): mesh 1 of every survivor P<cc>_<vv> and
+# in-play NPC N<id> model is a part the game switches off. An entity holds one draw byte per mesh at +0xF4 + i; the
+# draw routine (File 2 0x346970, File 1 0x3435F0) skips a mesh whose byte is 0. Survivor setup sets them all, then
+# clears +0xF5 (File 2 0x63F4D8, File 1 0x638CB8); NPC setup clears it too (0x6629A8 / 0x651AD0). On survivors it is
+# the zombie-eye overlay: an eye strip on the head bone sampling two pale-iris eye patches in texture 0. Only the
+# zombie phase draws it: eye state 3 (0x5A6CD0, File 1 0x5A6630) sets +0xF5 = 1 and holds the lids open, called each
+# frame while +0xBB8 & 0x20 (File 1 +0xBA0 & 0x80). No flag in the NBD marks it; the game goes by the index. So it
+# leaves 'meshes' (every product draws those: Motion Lab, scene player, the 3D pack) and goes to 'zmeshes', which
+# a viewer draws only in its zombie mode. The high-detail cutscene rigs (HP##) are built differently and keep theirs.
+HIDDEN_MESH = re.compile(r'^(p\d\d_\d\d|n\d+)$')
+
+
+def split_zombie(doc, stem):
+    if HIDDEN_MESH.match(stem) and len(doc['meshes']) > 1:
+        doc['zmeshes'] = [doc['meshes'].pop(1)]
+
+
 def mat3(r):
     """Rotation (radians x, y, z) as R = Rz Ry Rx, the order the motions settled on (11/19)."""
     cx, sx, cy, sy, cz, sz = math.cos(r[0]), math.sin(r[0]), math.cos(r[1]), math.sin(r[1]), math.cos(r[2]), math.sin(r[2])
@@ -387,6 +404,7 @@ def main():
             o, s = ents[fn]; f.seek(o)
             m = parse(f.read(s))
             m['meshes'] = [{k: x[k] for k in ('v', 'e', 'w', 'f', 'c', 'table')} for x in m['meshes']]   # the collision viewer's keys
+            split_zombie(m, fn.split('.')[0].lower())   # 12/11: kevin/alyssa lose the zombie-eye strip too
             ys = [m['meshes'][k]['v'][i + 1] for k in range(len(m['meshes'])) for i in range(0, len(m['meshes'][k]['v']), 3)]
             doc = {'key': key, 'name': name, 'source': f'File 2 disc, NETBIO00.DAT > romdata.afs > {fn}',
                    'height': round(max(ys) / 10, 1), **m}
@@ -445,11 +463,12 @@ def main_all():
                        'meshes': [{k: x[k] for k in ('v', 'w', 'f', 'c', 'uv', 'tx', 'w4')} for x in m['meshes']]}
                 rigid_local(doc)
                 rigid_shift(doc, key.split('.')[0])
+                split_zombie(doc, key.split('.')[0])
                 doc['tex'] = tex_png(d)
                 if TEX_NOTES:
                     doc['tex_notes'] = list(TEX_NOTES); rec['tex_notes'] = list(TEX_NOTES)
                 (ALL / f'{key}.json').write_text(json.dumps(doc, separators=(',', ':')), encoding='utf-8', newline='\n')
-                rec.update(bones=len(m['bones']), meshes=len(m['meshes']), vertices=len(ys), height=doc['height'],
+                rec.update(bones=len(m['bones']), meshes=len(doc['meshes']), zmeshes=len(doc.get('zmeshes', [])), vertices=len(ys), height=doc['height'],
                            rotated_bind=any(any(abs(c) > 1e-6 for c in b[6:9]) for b in m['bones']),
                            scaled=any(any(abs(c - 1) > 1e-4 for c in b[9:12]) for b in m['bones']))
                 index[key] = rec

@@ -380,7 +380,9 @@ def main():
         tex = [('data:image/png;base64,' + base64.b64encode((mdir(mk) / 'tex' / t).read_bytes()).decode()) if t else None
                for t in d.get('tex', [])]
         meshes = [{k: x[k] for k in ('v', 'w', 'f', 'c', 'uv', 'tx', 'w4', 'local', 'shift') if k in x} for x in d['meshes']]   # w: v1.0 reads it
-        size += js(DATA / 'm' / f'{mk}.js', 'm', mk, {'height': d['height'], 'bones': d['bones'], 'meshes': meshes, 'tex': tex})
+        size += js(DATA / 'm' / f'{mk}.js', 'm', mk, {'height': d['height'], 'bones': d['bones'], 'meshes': meshes, 'tex': tex,
+                   # 12/11: the zombie-eye overlay (mesh 1, extract_models.split_zombie), drawn only in zombie mode
+                   **({'zmeshes': [{k: x[k] for k in ('v', 'w', 'f', 'c', 'uv', 'tx', 'w4', 'local', 'shift') if k in x} for x in d['zmeshes']]} if d.get('zmeshes') else {})})
     used_groups = {r[4][i][1] for f in figures for dd in f['discs'].values() for m in dd['motions'] for r in m[1] for i in range(len(r[4]))}
     for g in sorted(used_groups):
         tab = sorted(gfile[g], key=gfile[g].get)

@@ -1763,6 +1763,73 @@ class EnemyPositions:
         return next((q[1] for q in ents if q[0] == n), None)
 
 
+class Effects:
+    """Live effect objects (File 2): where a shot hit a wall, and every other effect drawn this tick.
+
+    12/10 (next-run-prep). The 3D VIEW cannot draw wall hits because the shot's length and vertical aim are built at
+    run time (_reference/collision/fidelity-gaps.md #10). The game's own answer sits in memory for a moment after each
+    shot: the wall-hit effect object, at the hit point. Read off the disc (2.DAT, gp = 0x241C70):
+
+      object pool  0x3D2620, 0xA8 objects x 0x250 bytes (init 0x626500: memset, free list chained at +0x20)
+      lists        heads gp-0x6168 (0x23BB08, lists 0 and 1), tails gp-0x6160; +0x20 next, +0x1C previous
+                   (insert 0x626860, free 0x626970: clears +0 and +1 and unlinks)
+      effect       spawn 0x627170 / 0x627180: +0x204 effect id (s16), +0x206 record, +0x44 position (f32 x, height, z,
+                   world cm, the spawn's point), +0x50 a copy of the spawn's frame matrix when +0x1F0 points at it,
+                   +0x0E lifetime and +0x10 frame (1/60 s, step 2 a tick), +0x200 flags, +0x18 draw 0x3463B0 (part
+                   effects) or 0x345030 (the head-burst chunks, built by hand)
+      wall hits    effect 40/41/42 (handguns, SMG, rifle), 43/44/45 (shotguns, Hunting Rifle), 46-49 (water); players'
+                   shots only, set 1 cm off the hit point along the wall normal (fidelity-gaps #10, DISC). They live
+                   12-18 frames, so the 15 Hz stream sees each one two to four times.
+
+    Rows: [object slot, effect id, x, height, z, frame, lifetime] and, for wall-hit ids with a matrix, its first three
+    rows (9 numbers). A new hit is a (slot, id) pair seen with a small frame. NEVER READ LIVE: checked on fake memory
+    built to this layout only (test_effects.py); no Outbreak savestate or RAM image exists on this machine. File 1's
+    pool is not mapped (its overlay differs), so it returns nothing there."""
+
+    POOL = {2: (0x3D2620, 0xA8, 0x250)}
+    HEADS = {2: 0x23BB08}           # gp-0x6168: list heads [0], [1]
+    DRAWS = (0x3463B0, 0x345030)
+    WALL = range(40, 50)
+
+    @classmethod
+    def read(cls, ram: "Ram", file: int) -> tuple[bytes | None, bytes | None]:
+        P, H = cls.POOL.get(file), cls.HEADS.get(file)
+        if not P:
+            return None, None
+        return ram.read(H, 8), ram.read(P[0], P[1] * P[2])
+
+    @classmethod
+    def rows(cls, heads: bytes | None, pool: bytes | None, file: int) -> list:
+        P = cls.POOL.get(file)
+        if not P or not heads or not pool or len(heads) < 8:
+            return []
+        base, n, size = P
+        out, seen = [], set()
+        for head in struct.unpack_from("<2I", heads, 0):
+            a = head & 0x1FFFFFFF
+            while a and len(seen) < n:
+                off = a - base
+                if off < 0 or off % size or off // size >= n or off // size in seen:
+                    break                               # off the pool, or a loop: a torn read, stop this list
+                k = off // size
+                seen.add(k)
+                b = pool[off:off + size]
+                a = struct.unpack_from("<I", b, 0x20)[0] & 0x1FFFFFFF
+                if struct.unpack_from("<I", b, 0x18)[0] not in cls.DRAWS:
+                    continue
+                eid = struct.unpack_from("<h", b, 0x204)[0]
+                life, frame = struct.unpack_from("<hh", b, 0x0E)
+                x, y, z = struct.unpack_from("<fff", b, 0x44)
+                if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                    continue
+                row = [k, eid, round(x, 1), round(y, 1), round(z, 1), frame, life]
+                if eid in cls.WALL and struct.unpack_from("<I", b, 0x1F0)[0]:
+                    m = struct.unpack_from("<12f", b, 0x50)
+                    row += [round(v, 3) if math.isfinite(v) else None for v in m[0:3] + m[4:7] + m[8:11]]
+                out.append(row)
+        return out
+
+
 class NpcPositions:
     """Scenario NPCs (the Desperate Times officers, ...): their own pool, outside the enemy pool.
 
@@ -2072,6 +2139,7 @@ class FastPositions(threading.Thread):
         self._log_path = None
         self._log_lines = []
         self._log_at = 0.0
+        self._fxraw = None
 
     def read(self, snap: dict) -> dict | None:
         file = (snap.get("game") or {}).get("currentFile")
@@ -2124,6 +2192,18 @@ class FastPositions(threading.Thread):
         npcs = NpcPositions.rows(NpcPositions.read_pool(self.ram, file), file)
         if npcs:
             out["n"] = npcs
+        # 12/10 (next-run-prep): live effect objects, wall hits among them (Effects). The raw bytes of each wall-hit
+        # object go to the pos log only (fxRaw in _log), so a wrong offset can be put right from a recording
+        self._fxraw = None
+        if file in Effects.POOL:
+            heads, fxpool = Effects.read(self.ram, file)
+            fx = Effects.rows(heads, fxpool, file)
+            if fx:
+                out["fx"] = fx
+                base, _, size = Effects.POOL[file]
+                raw = {str(r[0]): base64.b64encode(fxpool[r[0] * size:(r[0] + 1) * size]).decode("ascii")
+                       for r in fx if r[1] in Effects.WALL}
+                self._fxraw = raw or None
         if file == 2:
             # 11/25: what moves in the loaded room (doors, boxes, drawers), for the guide's 3D VIEW
             ps = snap.get("players") or []
@@ -2165,10 +2245,11 @@ class FastPositions(threading.Thread):
             self._log_path = path
         if path and m:
             snap = self.poller.snapshot
+            raw = getattr(self, "_fxraw", None)
             self._log_lines.append(json.dumps(
                 {"t": round(time.time(), 3), "frames": (snap.get("game") or {}).get("frames"),
                  "rooms": [[p.get("slot"), p.get("roomID")] for p in snap.get("players") or []],
-                 **m}, separators=(",", ":")))
+                 **m, **({"fxRaw": raw} if raw and "fx" in m else {})}, separators=(",", ":")))
         if time.time() - self._log_at >= self.LOG_EVERY:
             self.flush()
 
@@ -2223,6 +2304,8 @@ class Recorder:
     """
 
     LIMIT = 400 * 1024 * 1024       # stop a file that has somehow grown past this
+    # 12/10: File 2 figure-light blocks (address, length), concatenated in "light"; peek_figure_light.READS lie inside
+    FIGURE_LIGHT = ((0x284820, 0x160), (0x285460, 0x20), (0x3134AC, 0x20))
 
     def __init__(self, ram: Ram, on: bool = True):
         self.ram, self.on = ram, on and not getattr(sys, "frozen", False)
@@ -2296,6 +2379,11 @@ class Recorder:
             row["doorHP"] = self._pack(self.ram.read(RoomObjects.DOOR_HP, 64 * RoomObjects.HP_ROOM))
             ps = snap.get("players") or []
             row["objects"] = RoomObjects.read(self.ram, ps[0].get("roomID") if ps else None)
+            # 12/10 (next-run-prep): the figure-lighting values the 3D VIEW's figure light waits on (fidelity-gaps #3),
+            # every line, so standing in a room is enough; _tools/peek_figure_light.py --rec decodes them
+            lb = [self.ram.read(a, n) for a, n in self.FIGURE_LIGHT]
+            if all(lb):
+                row["light"] = self._pack(b"".join(lb))
         if not any(row["rec"]):
             return                                          # no emulator to read: nothing worth a line
         with gzip.open(self.path, "ab") as f:
@@ -2917,7 +3005,7 @@ class PosReplay:
                     self.times.append(r["t"])
                     self.rows_p.append({"t": r["t"], "p": r.get("p")})
                     # everything the live stream sent (11/25: "o" room objects, "h" holds), not just e and p
-                    m = {k: v for k, v in r.items() if k not in ("t", "frames", "rooms")}
+                    m = {k: v for k, v in r.items() if k not in ("t", "frames", "rooms", "fxRaw")}   # 12/10: fxRaw is log-only
                     if npch and m.get("n"):
                         self._npc_held_at(m["n"], r["t"], npch, npch_t)
                     if "h" not in m and holds:
