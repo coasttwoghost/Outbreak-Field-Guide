@@ -1764,14 +1764,14 @@ class EnemyPositions:
 
 
 class Effects:
-    """Live effect objects (File 2): where a shot hit a wall, and every other effect drawn this tick.
+    """Live effect objects (both files): where a shot hit a wall, and every other effect drawn this tick.
 
     12/10 (next-run-prep). The 3D VIEW cannot draw wall hits because the shot's length and vertical aim are built at
     run time (_reference/collision/fidelity-gaps.md #10). The game's own answer sits in memory for a moment after each
-    shot: the wall-hit effect object, at the hit point. Read off the disc (2.DAT, gp = 0x241C70):
+    shot: the wall-hit effect object, at the hit point. Read off the disc (2.DAT, gp = 0x2510F0):
 
       object pool  0x3D2620, 0xA8 objects x 0x250 bytes (init 0x626500: memset, free list chained at +0x20)
-      lists        heads gp-0x6168 (0x23BB08, lists 0 and 1), tails gp-0x6160; +0x20 next, +0x1C previous
+      lists        heads gp-0x6168 (0x24AF88, lists 0 and 1), tails gp-0x6160; +0x20 next, +0x1C previous
                    (insert 0x626860, free 0x626970: clears +0 and +1 and unlinks)
       effect       spawn 0x627170 / 0x627180: +0x204 effect id (s16), +0x206 record, +0x44 position (f32 x, height, z,
                    world cm, the spawn's point), +0x50 a copy of the spawn's frame matrix when +0x1F0 points at it,
@@ -1783,12 +1783,24 @@ class Effects:
 
     Rows: [object slot, effect id, x, height, z, frame, lifetime] and, for wall-hit ids with a matrix, its first three
     rows (9 numbers). A new hit is a (slot, id) pair seen with a small frame. NEVER READ LIVE: checked on fake memory
-    built to this layout only (test_effects.py); no Outbreak savestate or RAM image exists on this machine. File 1's
-    pool is not mapped (its overlay differs), so it returns nothing there."""
+    built to this layout only (test_effects.py); no Outbreak savestate or RAM image exists on this machine.
 
-    POOL = {2: (0x3D2620, 0xA8, 0x250)}
-    HEADS = {2: 0x23BB08}           # gp-0x6168: list heads [0], [1]
-    DRAWS = (0x3463B0, 0x345030)
+    12/11 (file1-wall-hits): the 12/10 heads address 0x23BB08 was gp-0x6168 taken with File 1's gp (0x241C70); File 2's
+    gp is 0x2510F0 (DISC: gp-0x7FAC / -0x7F9C / -0x7F64 / -0x7F40 hold 0.1 / 0.3 / 0.01 / 0.2 in SLPM_656.92), so
+    v0.13.0 walked an empty word and sent no fx on File 2. Fixed to 0x24AF88.
+
+    File 1 (12/11, GAME.BIN at 0x540000, SUBMAIN.BIN at 0x340000, gp 0x241C70), the same code at its own places, DISC:
+      object pool  0x3CE5B0, 0xA8 x 0x250 (init 0x6200C0, the File 2 init instruction for instruction)
+      lists        heads gp-0x5EA0 (0x23BDD0), tails gp-0x5E98 (0x23BDD8); insert 0x620420, as File 2's
+      effect       spawn 0x620DA0 / 0x620DB0: +0x204 id (0x62162C), +0x44 position, +0x50 matrix and +0x1F0, +0x200
+                   flags | 0xA000, +0x18 draw 0x343030; hand-built objects (0x620BE0) draw 0x341EB0; clock updater
+                   0x6217F0, +0x0E lifetime -= 2, +0x10 frame
+      wall hits    room-hit table s16 0x6D7B30 (40 handguns etc., 43 shotguns), water table 0x6D7BD0 (46-49); the
+                   default branch (0x5ACF24..0x5ACF58) spawns N, N+1, N+2, so the same ids 40-49 as File 2"""
+
+    POOL = {2: (0x3D2620, 0xA8, 0x250), 1: (0x3CE5B0, 0xA8, 0x250)}
+    HEADS = {2: 0x24AF88, 1: 0x23BDD0}      # list heads [0], [1]: File 2 gp-0x6168, File 1 gp-0x5EA0
+    DRAWS = {2: (0x3463B0, 0x345030), 1: (0x343030, 0x341EB0)}     # part effects, hand-built (head-burst chunks)
     WALL = range(40, 50)
 
     @classmethod
@@ -1815,7 +1827,7 @@ class Effects:
                 seen.add(k)
                 b = pool[off:off + size]
                 a = struct.unpack_from("<I", b, 0x20)[0] & 0x1FFFFFFF
-                if struct.unpack_from("<I", b, 0x18)[0] not in cls.DRAWS:
+                if struct.unpack_from("<I", b, 0x18)[0] not in cls.DRAWS[file]:
                     continue
                 eid = struct.unpack_from("<h", b, 0x204)[0]
                 life, frame = struct.unpack_from("<hh", b, 0x0E)

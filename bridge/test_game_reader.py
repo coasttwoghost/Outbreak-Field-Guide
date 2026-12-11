@@ -7,10 +7,16 @@ field. It needs no game and no DLL.
 
     py test_game_reader.py            all recordings
     py test_game_reader.py --max 200  at most 200 lines per file (quick)
+    py test_game_reader.py --dir D    recordings from another folder (a worktree has none of its own)
 
 What it can check: player HP, room, character; enemy nameID, HP, room. What it
 can't (the recorder does not save that memory): game info, items, positions,
 virus. Those are left to shadow mode on a live run.
+
+12/11 (file1-wall-hits): a damaged recording no longer stops the run. A line that is not JSON or whose saved memory
+does not decode (base64 / zlib) is skipped and counted as corrupt; a file whose gzip stream breaks off keeps the
+lines read before the break. Each damaged file is named at the end, with what was wrong. A reader that raises on a
+good line is a reader bug, not corruption: it is counted as a mismatch ("reader error"), so it still fails the run.
 """
 from __future__ import annotations
 
@@ -30,17 +36,24 @@ import game_reader                                           # noqa: E402
 REC = {2: (0x47BD30, 0x1100, 0x760630), 1: (0x476DD0, 0x10E0, 0x71A030)}
 
 
+class Corrupt(Exception):
+    """One recorder line that cannot be decoded (bad JSON, base64 or zlib)."""
+
+
 class RowRam:
-    """A Ram that only knows the blocks one recorder line saved."""
+    """A Ram that only knows the blocks one recorder line saved. Raises Corrupt if a block does not decode."""
 
     def __init__(self, row: dict):
         base, stride, roster = REC[row["file"]]
         self.blocks = []
-        for i, b in enumerate(row.get("rec") or []):
-            if b:
-                self.blocks.append((base + i * stride, zlib.decompress(base64.b64decode(b))))
-        if row.get("roster"):
-            self.blocks.append((roster, zlib.decompress(base64.b64decode(row["roster"]))))
+        try:
+            for i, b in enumerate(row.get("rec") or []):
+                if b:
+                    self.blocks.append((base + i * stride, zlib.decompress(base64.b64decode(b))))
+            if row.get("roster"):
+                self.blocks.append((roster, zlib.decompress(base64.b64decode(row["roster"]))))
+        except (ValueError, TypeError, zlib.error) as e:      # binascii.Error is a ValueError
+            raise Corrupt(f"saved memory: {type(e).__name__}") from e
 
     def read(self, addr, size):
         for a, b in self.blocks:
@@ -63,40 +76,66 @@ class RowRam:
         return int.from_bytes(b, "little") if b else None
 
 
-def check(path: Path, limit: int) -> tuple[int, dict]:
+def check(path: Path, limit: int, corrupt: dict | None = None) -> tuple[int, dict]:
+    """(lines compared, mismatches). Damage goes to `corrupt` (what -> count), never stops the file."""
     lines, bad = 0, {}
-    with gzip.open(path, "rt", encoding="utf-8") as f:
-        for n, line in enumerate(f):
-            if limit and n >= limit:
-                break
-            row = json.loads(line)
-            if row.get("file") not in REC:
-                continue
-            r = game_reader.GameReader(RowRam(row))
-            L = game_reader.LAYOUT[row["file"]]
-            ours_p = {p["slot"]: p for p in r._players(row["file"], L, [])}
-            ours_e = {e["slot"]: e for e in r._enemies(L)}
-            lines += 1
-            for slot, name, hp, _virus, room, *_ in row.get("players") or []:
-                o = ours_p.get(slot)
-                if o is None:
-                    bad["player missing"] = bad.get("player missing", 0) + 1
+    corrupt = {} if corrupt is None else corrupt
+
+    def hurt(what):
+        corrupt[what] = corrupt.get(what, 0) + 1
+
+    try:
+        with gzip.open(path, "rt", encoding="utf-8", errors="strict") as f:
+            for n, line in enumerate(f):
+                if limit and n >= limit:
+                    break
+                try:
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
+                        raise Corrupt("not an object")
+                    if row.get("file") not in REC:
+                        continue
+                    ram = RowRam(row)
+                except json.JSONDecodeError:
+                    hurt("line not JSON")
                     continue
-                for k, want, got in (("HP", hp, o["HP"]), ("roomID", room, o["roomID"]),
-                                     ("name", name, o["type"])):
-                    if want != got:
-                        bad[f"player.{k}"] = bad.get(f"player.{k}", 0) + 1
-            # The roster count byte limits what was saved; rows past it are not compared.
-            for slot, nid, hp, room in row.get("enemies") or []:
-                o = ours_e.get(slot)
-                if o is None:
-                    bad["enemy missing"] = bad.get("enemy missing", 0) + 1
+                except Corrupt as e:
+                    hurt(str(e))
                     continue
-                for k, want, got in (("nameID", nid, o["nameID"]), ("HP", hp, o["HP"]),
-                                     ("roomID", room, o["roomID"])):
-                    if want != got:
-                        bad[f"enemy.{k}"] = bad.get(f"enemy.{k}", 0) + 1
+                try:
+                    lines += 1
+                    compare(row, ram, bad)
+                except Exception as e:                       # the reader failed on a line that decoded
+                    bad[f"reader error {type(e).__name__}"] = bad.get(f"reader error {type(e).__name__}", 0) + 1
+    except (EOFError, OSError, zlib.error, UnicodeDecodeError) as e:   # gzip.BadGzipFile is an OSError
+        hurt(f"stream broke after {lines} lines: {type(e).__name__}")
     return lines, bad
+
+
+def compare(row: dict, ram: RowRam, bad: dict):
+    r = game_reader.GameReader(ram)
+    L = game_reader.LAYOUT[row["file"]]
+    ours_p = {p["slot"]: p for p in r._players(row["file"], L, [])}
+    ours_e = {e["slot"]: e for e in r._enemies(L)}
+    for slot, name, hp, _virus, room, *_ in row.get("players") or []:
+        o = ours_p.get(slot)
+        if o is None:
+            bad["player missing"] = bad.get("player missing", 0) + 1
+            continue
+        for k, want, got in (("HP", hp, o["HP"]), ("roomID", room, o["roomID"]),
+                             ("name", name, o["type"])):
+            if want != got:
+                bad[f"player.{k}"] = bad.get(f"player.{k}", 0) + 1
+    # The roster count byte limits what was saved; rows past it are not compared.
+    for slot, nid, hp, room in row.get("enemies") or []:
+        o = ours_e.get(slot)
+        if o is None:
+            bad["enemy missing"] = bad.get("enemy missing", 0) + 1
+            continue
+        for k, want, got in (("nameID", nid, o["nameID"]), ("HP", hp, o["HP"]),
+                             ("roomID", room, o["roomID"])):
+            if want != got:
+                bad[f"enemy.{k}"] = bad.get(f"enemy.{k}", 0) + 1
 
 
 class FakeRam:
@@ -189,22 +228,30 @@ def selftest() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--max", type=int, default=0)
+    ap.add_argument("--dir", type=Path, default=HERE / "sessions", help="folder of rec-*.jsonl.gz (default sessions/)")
     ap.add_argument("--selftest", action="store_true",
                     help="no recordings needed: decode a hand-built memory image")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    files = sorted((HERE / "sessions").glob("rec-*.jsonl.gz"))
+    files = sorted(args.dir.glob("rec-*.jsonl.gz"))
     if not files:
-        print("no recordings in sessions/")
+        print(f"no recordings in {args.dir}")
         return 0
-    total, worst = 0, 0
+    total, worst, damaged = 0, 0, {}
     for p in files:
-        n, bad = check(p, args.max)
+        corrupt = {}
+        n, bad = check(p, args.max, corrupt)
         total += n
         worst = max(worst, sum(bad.values()))
-        print(f"  {p.name:34} {n:6} lines  {'OK' if not bad else bad}")
+        if corrupt:
+            damaged[p.name] = corrupt
+        print(f"  {p.name:34} {n:6} lines  {'OK' if not bad else bad}{'  (damaged, see below)' if corrupt else ''}")
     print(f"\n  {total} lines compared, {'all match' if not worst else 'MISMATCHES above'}")
+    if damaged:
+        print(f"\n  {len(damaged)} damaged recording(s), the bad lines skipped (not mismatches):")
+        for name, c in damaged.items():
+            print(f"    {name:34} " + ", ".join(f"{k} x{v}" if not k.startswith("stream") else k for k, v in c.items()))
     return 1 if worst else 0
 
 
