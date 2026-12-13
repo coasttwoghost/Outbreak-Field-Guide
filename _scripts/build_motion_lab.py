@@ -9,6 +9,7 @@ Inputs (all extracted off the discs, nothing typed here):
     extracted_data/motions/all/       extract_motions.py --all   (motion files, distinct blocks)
     extracted_data/costumes.json      costume labels and titles per model file
     _reference/bestiary/bestiary-entries.json, extracted_data/combat/enemy-type-names.json   creature names
+    _reference/creature-names/creature-names.json   v1.15: graded names for the rest (build_creature_names.py)
     _reference/motion-lab/motion-names.json   survivor motion names (outbreak-research, credited)
 
 Outputs:
@@ -106,10 +107,22 @@ def creature_names():
                 rec['f'][m['f']] = e['name']
             else:
                 rec['name'] = rec['name'] or nm
+    # v1.15: a type the bestiary names only per variant, all with one base name (Tyrant, type 41), is that name
+    for rec in out.values():
+        if not rec['name'] and rec['v'] and len({n.split(' (')[0] for n in rec['v'].values()}) == 1:
+            rec['name'] = next(iter(rec['v'].values())).split(' (')[0]
     for t, v in load(XD / 'combat' / 'enemy-type-names.json')['types'].items():
         rec = out.setdefault(int(t), {'name': None, 'v': {}, 'f': {}})
         if not rec['name'] and v.get('name'):
             rec['name'] = v['name']
+    # v1.15: the graded creature-names table fills what is still unnamed (build_creature_names.py).
+    # Its grade rides along, so the page can mark an 'inferred: visual' name as inferred.
+    cp = ROOT / '_reference' / 'creature-names' / 'creature-names.json'
+    for t, v in (load(cp)['types'].items() if cp.exists() else []):
+        rec = out.setdefault(int(t), {'name': None, 'v': {}, 'f': {}})
+        if not rec['name'] and v.get('name'):
+            rec['name'] = v['name']
+            rec['grade'] = v['grade']
     return out
 
 
@@ -271,6 +284,8 @@ def main():
         g = f'e{t:02d}'
         cn = cnames.get(t, {'name': None, 'v': {}, 'f': {}})
         fig = {'key': g, 'kind': 'creature', 'name': cn['name'], 'tag': f'TYPE {t}', 'discs': {}}
+        if cn.get('grade', '').startswith('inferred'):
+            fig['inf'] = 1   # v1.15: name inferred from the model and its placement, not named by a source
         for disc in ('1', '2'):
             models = []
             for vv in range(100):

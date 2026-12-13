@@ -43,7 +43,8 @@ LAYOUT = {
         roster=0x71A030,
         p=dict(hp=0x544, maxhp=0x546, ctype=0xB98, status=0xBA0, virus=0xBAC,
                nameid=0xBB4, antivirus=0xBB6, speed=0xBC0, power=0xBC4,
-               equipped=0xC7C, inventory=0xC84, bleed=0xC5A, act=0x54F, costume=0xBBC),
+               equipped=0xC7C, inventory=0xC84, bleed=0xC5A, act=0x54F, costume=0xBBC,
+               crit=0xBB0, herb=0xBBA, avg=0xBB8),
         file2_only=False,
     ),
     2: dict(
@@ -56,7 +57,8 @@ LAYOUT = {
         roster=0x760630,
         p=dict(hp=0x540, maxhp=0x542, ctype=0xBB0, status=0xBB8, virus=0xBC4,
                nameid=0xBC8, antivirus=0xBCA, speed=0xBD8, power=0xBDC,
-               equipped=0xC8C, inventory=0xC94, bleed=0xC6A, act=0x54B, costume=0xBD0),
+               equipped=0xC8C, inventory=0xC94, bleed=0xC6A, act=0x54B, costume=0xBD0,
+               crit=0xBD4, herb=0xBCE),
         file2_only=True,
     ),
 }
@@ -65,6 +67,30 @@ LAYOUT = {
 F2_EXTRA = dict(gasflag=(0x48FFFC, "<I"), gasrandom=(0x24ADB0, "<B"),
                 fighttime2=(0x49124E, "<H"), killedzombies=(0x491268, "<B"))
 F2_COIN = 0x491188          # four bytes, two apart, summed
+# 12/13 (friend-overlay): the rest of what the Outbreak Tracker shows, so a friend's stream panel can drop it.
+# Addresses and read sizes are the tracker's own (madgamer98/OutbreakTracker, F1Addr.h / F2Addr.h / main.c,
+# credited in _reference/sources/credits.json). REPORTED until shadow mode matches them against the DLL on a run:
+# they are in no SKIP list, so the home bridge's dll+shadow compares every one of them.
+F2_RUN = dict(cleared=(0x4912A0, "<B"), wttime=(0x491248, "<H"), escapetime=(0x491256, "<H"),
+              fighttime=(0x49126C, "<I"), garagetime=(0x491270, "<I"), gastime=(0x491278, "<I"),
+              passwt=(0x48FE7B, "<B"), passdt1=(0x490070, "<H"), passdt2=(0x490072, "<B"),
+              passdt3=(0x48FE70, "<B"), passub1=(0x490073, "<H"), passub2=(0x490075, "<B"),
+              passub3=(0x48FE76, "<B"), pass4=(0x491268, "<H"))
+F1_RUN = dict(cleared=(0x48BF60, "<B"), pass1=(0x48AC13, "<B"), pass2=(0x48AC17, "<B"), pass3=(0x48AC14, "<B"),
+              pass4=(0x48AC1A, "<H"), pass5=(0x48AC1B, "<B"), pass6=(0x48AC15, "<B"))
+# Breakable doors: (HP u16, lock flag u16), in the tracker's order (its DoorCards pick them per level:
+# File 1 Outbreak 1-4, Hellfire 5-8, Decisions 9-10; File 2 Wild Things 1-8, Underbelly 9-12, Flashback 13,
+# Desperate Times 14-18, End of the Road 19, the hole).
+DOORS = {
+    1: [(0x472FC0, 0x48AFBC), (0x473086, 0x48AFEC), (0x4731C0, 0x48AD90), (0x473232, 0x48B058),
+        (0x473504, 0x48B10C), (0x473652, 0x48B160), (0x473712, 0x48B190), (0x4737D2, 0x48B1C0),
+        (0x4739B6, 0x48B238), (0x473A40, 0x48B25C)],
+    2: [(0x477762, 0x490234), (0x477720, 0x490228), (0x477724, 0x49021C), (0x477726, 0x49021C),
+        (0x4777E4, 0x490240), (0x4777E0, 0x490240), (0x477824, 0x490258), (0x4779E2, 0x4902B8),
+        (0x4778AE, 0x4902E8), (0x4777A4, 0x490234), (0x4778AC, 0x490294), (0x4778AA, 0x490294),
+        (0x477B26, 0x490300), (0x477724, 0x49021C), (0x477824, 0x49027C), (0x4777E4, 0x490300),
+        (0x4779A0, 0x490294), (0x477A62, 0x4902C4), (0x477B00, 0x48FFF4)],
+}
 # 12/02: the scenario flag bank, 512 bits (flag f = byte f>>3, bit f&7; little-endian words, so this is the
 # game's own bit order). Op 0x0B FLAG_SET groups 0/2 write it and 0xEC/0xE6 test it; the level scripts switch item
 # spawn points on from it (_docs/reference/item-spawn-gates.md). DISC: the 0xEC handler builds the base on both
@@ -194,6 +220,8 @@ class GameReader:
         out["items"] = [dict(it) for it in items
                         if (it["number"] or 0) > 0 and (it["type"] or 0) > 0]
         out["enemies"] = self._enemies(L)
+        out["doors"] = [{"id": i + 1, "HP": _u("<H", self.ram.read(hp, 2)), "flag": _u("<H", self.ram.read(fl, 2))}
+                        for i, (hp, fl) in enumerate(DOORS.get(file, []))]
         return out
 
     # -- pieces ----------------------------------------------------------------
@@ -225,6 +253,8 @@ class GameReader:
             gi["coin"] = (c[0] + c[2] + c[4] + c[6]) & 0xFF if c else None
         else:
             gi.update(gasflag=0, gasrandom=0, fighttime2=0, killedzombies=0, coin=0)
+        for k, (addr, fmt) in (F2_RUN if file == 2 else F1_RUN).items():
+            gi[k] = _u(fmt, r.read(addr, struct.calcsize(fmt)))
         fl = r.read(SCN_FLAGS[file], SCN_FLAGS_LEN) if file in SCN_FLAGS else None
         gi["flags"] = fl.hex() if fl else None   # 128 hex chars; the guide opens item gates from it
         return gi
@@ -278,6 +308,11 @@ class GameReader:
                 "HP": _u("<H", b, P["hp"]), "maxHP": _u("<H", b, P["maxhp"]),
                 "bleedtime": _u("<H", b, P["bleed"]),
                 "antivirustime": _u("<H", b, P["antivirus"]),
+                # 12/13 (friend-overlay, the tracker's offsets): herb pause timer, File 1's antivirus-G timer,
+                # and the coin's crit bonus (f32, the tracker prints it as a percent)
+                "herbtime": _u("<H", b, P["herb"]),
+                "antivirusgtime": _u("<H", b, P["avg"]) if "avg" in P else 0,
+                "critBonus": _f(_u("<f", b, P["crit"])),
                 "type": name,
                 # The DLL named AI partners from its own table. The disc keys those
                 # names through a runtime roster we have not located (see
@@ -314,7 +349,18 @@ class GameReader:
                 # 2026-12-01: the action byte; 0x80 in the weapon state, where a Rocket Launcher takes its fixed aimed pose
                 # (DISC, _docs/held-weapons.md; the guide's 3D VIEW)
                 "wact": b[P["act"]],
+                # 12/12 (3d-fidelity-gaps): aim pitch, s16 at +0xBE0, 65536 = 360 deg, clamped +-0x2000, up positive.
+                # DISC File 2 0x5A7530 (_docs/mips-re-notes.md 12/11). File 1 is +0xBC8 plus an unread term: not sent.
+                "aimPitch": _u("<h", b, 0xBE0) if file == 2 else None,
                 "inventory": [self._item(items, x) for x in inv],
+                # 12/13 (friend-overlay): the personal item and its four-slot list (Alyssa's picks, David's tools,
+                # Yoko's knapsack, Cindy's herb case) are the four bytes after the inventory: +4 the item, +5..+8
+                # its list, each an index into the pickups like the inventory's. Recording-confirmed both files:
+                # 12/05 (File 1 Hellfire, DD, File 2 WT, DT), 12/11 and 12/12 nights, against the DLL's specialItem,
+                # 90,000+ time-matched reads, misses only on run-start frames. The list matches the DLL for every
+                # character but Cindy, whose herb case the DLL reports differently (open: which side is right).
+                "specialItem": self._item(items, b[P["inventory"] + 4]),
+                "specialInventory": [self._item(items, x) for x in b[P["inventory"] + 5:P["inventory"] + 9]],
             })
         return out
 
@@ -369,12 +415,14 @@ class GameReader:
 
 # Fields the DLL carried that nothing reads. Not compared, because this reader
 # does not produce them.
-SKIP = {"t", "polls", "fast", "note", "enemyProbe", "doors", "specialInventory",
-        "specialItem", "critBonus", "herbtime", "antivirusgtime", "cleared",
-        "escapetime", "fighttime", "garagetime", "gastime", "wttime", "hosttime",
+SKIP = {"t", "polls", "fast", "note", "enemyProbe", "doors",
+        # 12/13: produced now (_players); the list stays out of the compare while Cindy's herb case disagrees
+        "specialInventory", "hosttime",
+        # 12/13: critBonus, herbtime, antivirusgtime, cleared, the level timers and the pass bytes are ours
+        # now (F2_RUN / F1_RUN), so shadow mode compares them. On File 2 the DLL reads pass1/2/3/5/6 from File 1
+        # addresses, junk there; ours leaves them out, so those stay skipped.
         "hostdifficulty", "hostmaxplayer", "hostplayer", "hostscenario",
-        "passwt", "passdt1", "passdt2", "passdt3", "pass1", "pass2", "pass3",
-        "pass4", "pass5", "pass6", "passub1", "passub2", "passub3", "mix",
+        "pass1", "pass2", "pass3", "pass5", "pass6", "mix",
         # Names are ours by design (see _players / _enemies); compared by id instead.
         "name",
         # The bridge stamps which reader served the snapshot before the compare, so the

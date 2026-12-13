@@ -42,7 +42,8 @@ OUT = ROOT / 'extracted_data' / 'effects'
 # explosions 70, 75, 80; room hits 40, 43, 50; head burst 114, 115, floor splat 116, chunks 117; claymore 12 + 70.
 WEAPON_FX = [0, 1, 10, 11, 12, 13, 14, 15, 17, 19, 40, 42, 43, 50, 69, 70, 75, 80, 96, 102, 114, 115, 116, 117,
              120, 121, 132, 143, 144,   # 143/144: the stun spark (guide v15.67, 2.DAT 0x5B22E0)
-             41, 44, 45, 46, 47, 48, 49]   # the rest of the wall hits 40-49 (guide v15.74: drawn from the bridge's live `fx` rows)
+             41, 44, 45, 46, 47, 48, 49,   # the rest of the wall hits 40-49 (guide v15.74: drawn from the bridge's live `fx` rows)
+             16, 22, 25, 65]   # guide v15.78: the Grenade Launcher's shot (12/11 EotR run, `fx` rows): burst trail 16, 65, shell 25, acid 22
 
 
 def pages(d):

@@ -128,6 +128,24 @@ def find_guide() -> Path | None:
     return best
 
 
+def find_team_overlay() -> Path | None:
+    """Highest-numbered team-overlay-v*.html: built into the exe, downloaded into
+    guide_cache() by OverlayUpdater, or in the repo's Stream Overlay folder.
+    12/13 (friend-overlay): the stream panel a streamer adds to OBS as
+    http://127.0.0.1:8777/overlay. Its settings live in that address, so a newer
+    page replaces the look and never the setup."""
+    best, best_key = None, ()
+    root = Path(__file__).resolve().parent.parent.parent
+    for b in [*_bases(), guide_cache(), root / "Stream Overlay"]:
+        if not b.is_dir():
+            continue
+        for p in b.glob("team-overlay-v*.html"):
+            key = guide_version(p)
+            if key > best_key:
+                best, best_key = p, key
+    return best
+
+
 def guide_version(p: Path | None) -> tuple[int, int]:
     m = _VER.search(p.name) if p else None
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
@@ -140,6 +158,9 @@ def guide_version(p: Path | None) -> tuple[int, int]:
 # when present.
 UPDATE_URL = "https://outbreak-field-guide.outbreak-intel.workers.dev/guide-version.json"
 UPDATE_MAX = 32 * 1024 * 1024
+# 12/13: the team overlay updates the same way, from its own file beside the guide's:
+#     {"version": "1.1", "url": "team-overlay-v1.1.html", "sha256": "..."}
+OVERLAY_UPDATE_URL = UPDATE_URL.rsplit("/", 1)[0] + "/team-overlay-version.json"
 
 
 class GuideUpdater(threading.Thread):
@@ -154,6 +175,8 @@ class GuideUpdater(threading.Thread):
 
     daemon = True
     TIMEOUT = 6.0
+
+    PREFIX, LABEL = "obsrv-field-guide", "Update  "
 
     def __init__(self, url: str, current: Path | None):
         super().__init__(name="guide-update")
@@ -196,7 +219,7 @@ class GuideUpdater(threading.Thread):
                 raise ValueError("not an HTML page")
             folder = guide_cache()
             folder.mkdir(parents=True, exist_ok=True)
-            out = folder / f"obsrv-field-guide-v{want[0]}.{want[1]}.html"
+            out = folder / f"{self.PREFIX}-v{want[0]}.{want[1]}.html"
             tmp = out.with_suffix(".part")
             tmp.write_bytes(body)
             tmp.replace(out)
@@ -204,7 +227,13 @@ class GuideUpdater(threading.Thread):
         except Exception as e:                      # noqa: BLE001 - offline is normal
             self.result = f"skipped ({type(e).__name__}: {e})"
         finally:
-            print(f"  Update    {self.result}")
+            print(f"  {self.LABEL}  {self.result}")
+
+
+class OverlayUpdater(GuideUpdater):
+    """The team overlay's copy of GuideUpdater (12/13): a newer team-overlay-v*.html from
+    the site lands in guide_cache(), and /overlay serves the highest version it can see."""
+    PREFIX, LABEL = "team-overlay", "Overlay "
 
 
 def zip_trap() -> bool:
@@ -757,6 +786,12 @@ class VirusEstimator:
     CLOCK = "frames"        # "frames": the game's frame counter alone; "local": the pre-11/29 gate
     SOLO_LOAD = 110         # frames a teammate's own door load takes off his clock (11/28: median 3.6-4.0 s)
     LOAD_TOGETHER = 150     # ... unless this player changed room this recently: loading together
+    GIVEN = 90              # frames: a bag cure counts only if no one else's HP rose instead (0 = off)
+    HEAL_RISE = 20          # HP: the smallest rise taken for a heal
+    # frames a local door load stops this counter while a teammate who stays put ticks on. 12/12 (overnight,
+    # from the recordings): wall minus counter over a lone local load, median 3.7-3.9 s on three runs
+    # (WT 12/11, EotR 12/11, WT 12/06; no-door windows 0.01 s). With GIVEN: 25 crossings mean |err| 2.78 -> 1.53
+    LOCAL_LOAD = 115
 
     def __init__(self):
         self._reset()
@@ -906,6 +941,10 @@ class VirusEstimator:
         self.room = {}          # slot -> room last seen, for door loads
         self.load = {}          # slot -> frames of a teammate's own door load still to be skipped
         self.local_door = -999  # frame the local player last changed room
+        self.hp_all = {}        # slot -> last HP seen, every player (for GIVEN)
+        self.rose = {}          # slot -> frame that player's HP last went up by a heal's worth
+        self.owed = {}          # slot -> frame of a local door load this teammate did not share (LOCAL_LOAD)
+        self.mate_door = {}     # slot -> frame this teammate last changed room
 
     def _per_frame(self, p, raw: dict | None = None, scenario: str = "") -> float | None:
         """Percent of gauge added per frame, by the tick's own arithmetic for the running game."""
@@ -1136,15 +1175,27 @@ class VirusEstimator:
         # the teammate's own door loads: his game stops for them, this counter does not, unless
         # this player is loading too (they mostly go through doors together)
         rooms = {p.get("slot"): p.get("roomID") for p in players}
+        local_moved = ref.get("slot") in self.room and rooms.get(ref.get("slot")) != self.room.get(ref.get("slot"))
         if rooms.get(ref.get("slot")) != self.room.get(ref.get("slot")):
             self.local_door = frames
             self.load = {}                          # loading together: this counter stopped as well
         for p in stuck:
             s = p.get("slot")
-            if s in self.room and rooms[s] != self.room[s] and frames - self.local_door > self.LOAD_TOGETHER:
-                self.load[s] = self.SOLO_LOAD
+            if s in self.room and rooms[s] != self.room[s]:
+                self.mate_door[s] = frames
+                self.owed.pop(s, None)              # he followed through the door: loading together
+                if frames - self.local_door > self.LOAD_TOGETHER:
+                    self.load[s] = self.SOLO_LOAD
+            elif local_moved and self.LOCAL_LOAD and frames - self.mate_door.get(s, -999) > self.LOAD_TOGETHER:
+                self.owed[s] = frames               # this counter stops for our load; his game does not
         self.room = rooms
 
+        # whose health just went up (a heal), for telling a recovery item used on someone else (GIVEN)
+        for p in players:
+            s, hp = p.get("slot"), p.get("HP") or 0
+            if s in self.hp_all and hp - self.hp_all[s] >= self.HEAL_RISE:
+                self.rose[s] = frames
+            self.hp_all[s] = hp
         cures = self._cures_used(players, self._put_down(snap, frames))
         for p in stuck:
             slot = p.get("slot")
@@ -1157,6 +1208,15 @@ class VirusEstimator:
                 if slot in self.item and raw["item"] != self.item[slot] and raw["item"] in self.CURE:   # File 2
                     secs, how = self.CURE[raw["item"]], "the game recorded the item used on them"
                 self.item[slot] = raw["item"]
+            if secs and how == "left their inventory" and self.GIVEN \
+                    and frames - self.rose.get(slot, -999) > self.GIVEN \
+                    and any(frames - f <= self.GIVEN for o, f in self.rose.items() if o != slot):
+                # a recovery item left the bag while someone else's health went up and theirs did not:
+                # used on that player, whose gauge it pauses (12/11 Wild Things, George's Green Herb on
+                # Alyssa, 1 -> 2,000 HP; its 30 s pause swallowed 200 frames of his downed tick, -8.0)
+                self._log(snap, "given", p, seconds=secs, to=[o for o, f in self.rose.items()
+                                                                if o != slot and frames - f <= self.GIVEN])
+                secs = 0
             if secs and frames - self.cured.get(slot, -999) > 90:
                 self.cured[slot] = frames
                 self.calm[slot] = max(self.calm.get(slot, 0), secs * 30)
@@ -1173,9 +1233,13 @@ class VirusEstimator:
                 # HP 0 is downed, not dead: the tick runs x60 there (live, 2026-10-24), so no HP gate
                 load = min(step, self.load.get(slot, 0))       # his door load: no time passes for him
                 self.load[slot] = self.load.get(slot, 0) - load
-                skip = min(step - load, self.calm.get(slot, 0))
+                lost = 0
+                if slot in self.owed and frames - self.owed[slot] > self.LOAD_TOGETHER:
+                    lost = self.LOCAL_LOAD                      # our lone door load: he ticked through it
+                    self.owed.pop(slot)
+                skip = min(step + lost - load, self.calm.get(slot, 0))
                 self.calm[slot] = self.calm.get(slot, 0) - skip
-                self.est[slot] += (step - load - skip) * rate
+                self.est[slot] += (step + lost - load - skip) * rate
             hp, was = p.get("HP") or 0, self.hp.get(slot)
             # A hit that lands at 1 HP (1 -> 0, a downing blow) or takes the last few points shows a drop
             # of 1-30 HP, under the size test, yet adds the attack's whole virus: the local gauge on 12/05,
@@ -2443,7 +2507,7 @@ def fill_players(snap: dict, ours: dict):
     for p in snap.get("players") or []:
         o = mine.get(p.get("slot")) if p else None
         if o:
-            for k in ("facing", "motion", "motionLoop", "motionBlend", "motionLen", "wflag", "wact", "costume"):   # 12/01: + motionBlend; 12/10 + costume
+            for k in ("facing", "motion", "motionLoop", "motionBlend", "motionLen", "wflag", "wact", "costume", "aimPitch"):   # 12/01: + motionBlend; 12/10 + costume; 12/12 + aimPitch
                 if p.get(k) is None and o.get(k) is not None:
                     p[k] = o[k]
     # 12/06: the scenario flag bank too. Only our reader has it (game_reader SCN_FLAGS), so in
@@ -2822,6 +2886,9 @@ class RecReplay:
                 # 2026-12-01, the Rocket Launcher's aimed pose: the action byte (+0x54B, File 1 +0x54F). 0x80 in the weapon
                 # state; with a class-12 weapon the attach uses a fixed pose (DISC, _docs/held-weapons.md). 11/28 rec:
                 # 0x80 through Alyssa's whole aim and fire, 2664.7 to 2669.8 s.
+                # 12/12 (3d-fidelity-gaps): aim pitch, File 2 only (game_reader.py "aimPitch"; DISC 0x5A7530)
+                if file == 2 and len(rec) > 0xBE2:
+                    p["aimPitch"] = struct.unpack_from("<h", rec, 0xBE0)[0]
                 act = VirusEstimator.LAYOUT.get(file, {}).get("act")
                 if act and len(rec) > act:
                     p["wact"] = rec[act]
@@ -3402,6 +3469,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # the stream overlay is opened from disk (file://) and
                     # reads this cross-origin; without the header it gets nothing
                     extra={"Access-Control-Allow-Origin": "*"})
+            if path == "/overlay":
+                return self._team_overlay()
             if path == "/stream" or path.startswith("/stream/"):
                 return self._overlay(path[len("/stream"):].lstrip("/"))
             if path.startswith("/wiremap/"):
@@ -3441,6 +3510,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return                                   # browser navigated away mid-send
         self.send_error(404, "no such thing here")
+
+    def _team_overlay(self):
+        """The team overlay, newest copy, at /overlay (12/13). Re-resolved per load, like the guide,
+        so a downloaded update is live at the next OBS refresh. The address's ?options pass through."""
+        f = find_team_overlay()
+        if not f:
+            return self.send_error(404, "no team overlay with this bridge")
+        self._send(f.read_bytes(), "text/html; charset=utf-8", cache="no-cache")
 
     def _overlay(self, rel: str):
         """The Stream Overlay folder, read-only, at /stream/<file>.
@@ -3785,6 +3862,9 @@ def main(argv=None):
     update_url = args.update_url or (UPDATE_URL if getattr(sys, "frozen", False) else "")
     if update_url and not args.no_update and not args.guide:
         GuideUpdater(update_url, guide).start()
+        if find_team_overlay():
+            OverlayUpdater(args.update_url.rsplit("/", 1)[0] + "/team-overlay-version.json"
+                           if args.update_url else OVERLAY_UPDATE_URL, find_team_overlay()).start()
 
     if not args.no_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url + ("review" if args.review else ""))).start()

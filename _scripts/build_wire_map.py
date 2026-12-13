@@ -577,7 +577,11 @@ def fog_of(sc, no, var):
     if _FOG is None:
         p = XD / 'room-models' / 'fog-lights.json'
         _FOG = load(p)['scenarios'] if p.is_file() else {}
-    e = ((_FOG.get(sc) or {}).get(f'r{sc}{no:02d}{var:02d}') or {}).get('fog') or {}
+    e = (_FOG.get(sc) or {}).get(f'r{sc}{no:02d}{var:02d}') or {}
+    # v2.5 (12/12, no guide change: the page reads the pack): the .rdt section 13 table ('fog'), the copy the game uses (LIVE: a red section 13
+    # with the .FOG file untouched came up red, toward-file3.md gap 7). A variant with no .rdt of its own keeps its
+    # .FOG file ('fog_file'): which table those get is untested.
+    e = e.get('fog') or e.get('fog_file') or {}
     recs = e.get('records') or []
     # v2.2 (guide v15.63, figure lighting, fidelity-gaps.md #3): + figure ambient (.FOG +0x14), the camera's
     # directional light diffuse A (+0x24) and fill B (+0x34), 0-1, its two angles (+0x54/+0x58, 0x10000 a turn), the
@@ -591,11 +595,15 @@ def fog_of(sc, no, var):
 
 
 def lig_of(sc, no, var):
-    """v2.2 (guide v15.63): the room variant's .LIG set 0, the set every room script selects (op 0x20, DISC), for the
+    """v2.2 (guide v15.63): the room variant's light table (v2.6: .rdt section 11, else .LIG) set 0, the set every room script selects (op 0x20, DISC), for the
     figure lights: [x, y, z (cm, as on disc), radius (cm), falloff, A r g b, B r g b] each, lights with falloff <= 0
     skipped as the loader does (0x68d870). fidelity-gaps.md #3."""
     fog_of(sc, no, var)
-    e = ((_FOG.get(sc) or {}).get(f'r{sc}{no:02d}{var:02d}') or {}).get('lig') or {}
+    # v2.6 (12/12, no guide change): the .rdt section 11 table ('lig'), the copy the game uses (LIVE: a red section 11
+    # light 0 was the live light table, the .LIG file untouched; toward-file3.md gap 7). A variant with no .rdt of its
+    # own keeps its .LIG file ('lig_file'), untested, as the fog does.
+    e = (_FOG.get(sc) or {}).get(f'r{sc}{no:02d}{var:02d}') or {}
+    e = e.get('lig') or e.get('lig_file') or {}
     sets = e.get('sets') or []
     if not sets:
         return None

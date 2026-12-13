@@ -158,6 +158,13 @@ def main() -> int:
     else:
         print("  reader                    our own (no third-party DLL)")
     print(f"  guide                     {guide.name}")
+    # 12/13 (friend-overlay): the team overlay, served at /overlay. Public layout: overlay/ beside guide/.
+    ov_dir = ROOT / ("overlay" if PUBLIC else "Stream Overlay")
+    import re as _re
+    overlays = sorted(ov_dir.glob("team-overlay-v*.html"),
+                      key=lambda p: tuple(int(n) for n in _re.findall(r"\d+", p.stem)))
+    overlay = overlays[-1] if overlays else None
+    print(f"  team overlay              {overlay.name if overlay else 'none'}")
 
     build = HERE / "build"
     for d in (build, DIST):
@@ -196,6 +203,7 @@ def main() -> int:
         "--add-data", f"{guide}{ ';' }.",
         *binaries,
         "--add-data", f"{names};.",
+        *(["--add-data", f"{overlay};."] if overlay else []),
         *(["--add-data", f"{GATES};."] if GATES.is_file() else []),
         "--add-data", f"{HERE / 'attack-virus.json'}{ ';' }.",
         *three_d,
@@ -211,6 +219,11 @@ def main() -> int:
     (DIST / f"{NAME}.exe").replace(out / f"{NAME}.exe")
     (out / "READ ME FIRST.txt").write_text(READ_ME, encoding="utf-8")
     (out / f"{NAME} (share).bat").write_text(BAT_SHARE, encoding="utf-8")
+    # 12/13: the whole stream screen for OBS: the setup sheet (game, team overlay, map) and the scene
+    # collection it imports (written by "Stream Overlay/build_obs_scene.py")
+    for extra in ("STREAM SETUP.txt", "Outbreak Stream Layout.json"):
+        if overlay and (ov_dir / extra).is_file():
+            shutil.copyfile(ov_dir / extra, out / extra)
 
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
     print(f"\n  built {out}  ({size/1e6:.1f} MB)")
