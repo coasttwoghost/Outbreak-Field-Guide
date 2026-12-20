@@ -3402,6 +3402,65 @@ VIRUS_PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="
 </script>"""
 
 
+class CastSettings:
+    """What each stream overlay slot shows (guide v15.93, 2026-12-20).
+
+    The guide's STREAM panel writes here (/cast/set) and the overlay page in OBS reads it
+    (/cast.json) about once a second, so switching the view in the guide changes the
+    overlay without touching OBS. OBS's browser shares no storage with the player's, which
+    is why the bridge holds it. Kept in the data folder so a restart keeps the choice.
+    A slot is any short name; the overlay's address picks one with ?cast&slot=NAME."""
+    KEYS = {"view": ("map", "3d", "card"), "zoom": None, "enemies": ("1", "0"),
+            "cam": ("follow", "game"), "look": ("rooms", "plan"), "show": ("both", "items", "enemies"),
+            "w": None, "h": None}
+
+    def __init__(self, path: Path):
+        self.path, self.lock, self.seen = path, threading.Lock(), {}
+        try:
+            self.slots = json.loads(path.read_text(encoding="utf-8")).get("slots", {})
+        except Exception:                            # noqa: BLE001 -- first run, or a damaged file
+            self.slots = {}
+
+    def _clean(self, k, v):
+        ok = self.KEYS.get(k, ())
+        if ok is None:                               # numbers: zoom .4-6, sizes 50-3840
+            try:
+                f = float(v)
+            except ValueError:
+                return None
+            lo, hi = (.4, 6) if k == "zoom" else (50, 3840)
+            return round(min(hi, max(lo, f)), 2) if k == "zoom" else int(min(hi, max(lo, f)))
+        return v if v in ok else None
+
+    def set(self, slot: str, q: dict) -> dict:
+        slot = "".join(c for c in slot.lower() if c.isalnum() or c in "-_")[:24] or "map"
+        with self.lock:
+            cur = self.slots.setdefault(slot, {})
+            for k, v in q.items():
+                c = self._clean(k, v)
+                if c is not None:
+                    cur[k] = c
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps({"slots": self.slots}, indent=1), encoding="utf-8")
+            except OSError:
+                pass                                 # held in memory for this run regardless
+            return dict(cur)
+
+    def seen_by(self, slot: str, who: str):
+        with self.lock:
+            self.seen[(slot, who)] = time.time()
+
+    def snapshot(self) -> dict:
+        now = time.time()
+        with self.lock:
+            live = [k for k, t in self.seen.items() if now - t < 5]
+            watching = {}
+            for slot, _ in live:
+                watching[slot] = watching.get(slot, 0) + 1
+            return {"slots": {k: dict(v) for k, v in self.slots.items()}, "watching": watching}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "OutbreakBridge/1.0"
     poller: Poller
@@ -3410,6 +3469,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     served = 0              # guide pages handed out -- proves a browser connected
     review = None           # review.Review under --review, else None
     pack3d = None           # pack3d.Pack3D: the 3D pack built from the player's ISO (the exe, or --pack3d)
+    cast = None             # CastSettings: what each stream overlay slot shows (v15.93's STREAM panel)
 
     def log_message(self, fmt, *a):                 # quiet; the console is for the player
         pass
@@ -3469,6 +3529,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # the stream overlay is opened from disk (file://) and
                     # reads this cross-origin; without the header it gets nothing
                     extra={"Access-Control-Allow-Origin": "*"})
+            if path in ("/cast.json", "/cast/set"):
+                return self._cast(path)
             if path == "/overlay":
                 return self._team_overlay()
             if path == "/stream" or path.startswith("/stream/"):
@@ -3510,6 +3572,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return                                   # browser navigated away mid-send
         self.send_error(404, "no such thing here")
+
+    def _cast(self, path: str):
+        """/cast.json: every slot's settings and how many overlays watch each.
+        ?slot=NAME&who=ID marks an overlay page as watching (it asks about once a second).
+        /cast/set?slot=NAME&view=3d&...: the guide's STREAM panel changes a slot."""
+        from urllib.parse import parse_qs
+        q = {k: v[-1] for k, v in parse_qs(self.path.split("?", 1)[1]).items()} if "?" in self.path else {}
+        if Handler.cast is None:
+            Handler.cast = CastSettings(data_dir() / "cast.json")
+        C = Handler.cast
+        if path == "/cast/set":
+            C.set(q.pop("slot", "map"), q)
+        elif q.get("slot") and q.get("who"):
+            C.seen_by(q["slot"], q["who"][:32])
+        self._send(json.dumps(C.snapshot()).encode("utf-8"), "application/json; charset=utf-8")
 
     def _team_overlay(self):
         """The team overlay, newest copy, at /overlay (12/13). Re-resolved per load, like the guide,
@@ -3615,6 +3692,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
+    # v15.93 (12/20): the default backlog of 5 refused connections when the guide and an OBS 3D overlay
+    # pulled the level's textures at once (seen in testing: ERR_CONNECTION_REFUSED on /wiremap/rm/...)
+    request_queue_size = 64
     # NOT on Windows. SO_REUSEADDR there does not mean "reuse a socket in
     # TIME_WAIT", it means "two processes may bind the same port", and the OS
     # then hands each connection to whichever it likes. Two copies of this

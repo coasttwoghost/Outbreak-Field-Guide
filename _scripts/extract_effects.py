@@ -99,9 +99,12 @@ def scale_of(cid, v):
     return round(v * 4 * 360 / 65536, 3)
 
 
-def scenario(sc):
-    nbd = disc.read(sc, f'EF{sc[1:]}.NBD')
-    dat = disc.read(sc, f'efdata{sc[1:]}.bin')
+def scenario(sc, event=False, ids=None):
+    """event=True (12/19, cutscene audit row 14): the scenario's event-effect bank, DEF##.NBD + defdat##.bin, the bank the
+    cutscenes' ev3 keys spawn from (every id they use is there, DISC); same format. Written to effects/event/<sc>.json
+    with `ids` (default: every id the bank holds)."""
+    nbd = disc.read(sc, f'{"DEF" if event else "EF"}{sc[1:]}.NBD')
+    dat = disc.read(sc, f'{"defdat" if event else "efdata"}{sc[1:]}.bin')
     model = em.parse(nbd)
     fo = forest(nbd)
     pg = pages(nbd)
@@ -129,7 +132,9 @@ def scenario(sc):
         mesh_ix[mi] = len(meshes) - 1
         return mesh_ix[mi]
 
-    for eid in WEAPON_FX:
+    if event and ids is None:
+        ids = [i for i in range(0x200) if dat[0x200 + i] not in (0, 255)]
+    for eid in (ids if event else WEAPON_FX):
         first, count = dat[eid], dat[0x200 + eid]
         if not count or eid not in fo:
             continue
@@ -169,10 +174,13 @@ def scenario(sc):
             names.append(fn)
         else:
             names.append(None)
-    doc = dict(_what=f'Weapon effects of scenario {sc}: NETBIO00.DAT > r{sc}.afs > EF{sc[1:]}.NBD + efdata{sc[1:]}.bin. '
-                     'Built by _scripts/extract_effects.py; format in its docstring.',
+    doc = dict(_what=(f'Event effects of scenario {sc}: DEF{sc[1:]}.NBD + defdat{sc[1:]}.bin. ' if event else
+                      f'Weapon effects of scenario {sc}: NETBIO00.DAT > r{sc}.afs > EF{sc[1:]}.NBD + efdata{sc[1:]}.bin. ')
+                     + 'Built by _scripts/extract_effects.py; format in its docstring.',
                sc=sc, fx=fx, meshes=meshes, alpha=alpha, pages=names)
-    (OUT / f'{sc}.json').write_text(json.dumps(doc, separators=(',', ':')), encoding='utf-8')
+    dst = OUT / 'event' if event else OUT
+    dst.mkdir(parents=True, exist_ok=True)
+    (dst / f'{sc}.json').write_text(json.dumps(doc, separators=(',', ':')), encoding='utf-8')
     return doc
 
 
