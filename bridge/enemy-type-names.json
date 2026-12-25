@@ -6,7 +6,7 @@
   "forced": "the Evil Resource rosters of the levels holding this type leave exactly one candidate",
   "supported": "consistent with every roster it can be checked against, but not narrowed to one",
   "unverified": "named, but a level holding this type does not list the creature - the rosters are incomplete, so this is a lead, not a rejection",
-  "inferred": "consistent with the rosters, but the name rests on an inference (an attack-row match in the type's own handler), not on the HP fingerprint",
+  "inferred": "consistent with the rosters, but the name rests on an inference (an attack-row match in the type's own handler, a boss room and the ending flags its death raises, or a part or variant named for the creature it is placed and scripted with), not on the HP fingerprint; a part can sit in a level whose roster lists no such creature (roster_gaps says where)",
   "unnamed": "no defensible name; shown as \"Type N\""
  },
  "_sources": [
@@ -15,19 +15,19 @@
   "romdata.afs E<type>_<variant>.NBD (mounted ISOs)"
  ],
  "_withdrawn": {
-  "Flying Bug": "matched 38 HP-table rows and landed on nine unrelated type ids (4, 46, 48, 54, 57, 60, 61, 62, 63) whose HP runs from 1 to 5,000. No Evil Resource roster lists a \"Flying Bug\".",
+  "Flying Bug": "matched 38 HP-table rows and landed on nine unrelated type ids (4, 46, 48, 54, 57, 60, 61, 62, 63) whose HP runs from 1 to 5,000. No Evil Resource roster lists a \"Flying Bug\". Back on type 48 alone (build-ahead 12/23): the published single-player row 1 / 1 / 1 / 50 is type 48's only.",
   "Web Spinner": "the creature is Giant Spider (type 7); \"Web Spinner\" is not an Evil Resource name.",
   "Scissor Tail on type 22": "Below Freezing Point holds type 22 and lists no scissor creature. Type 22 is the Hunter; type 36 is the scissor creature.",
   "Cerberus on type 65": "Wild Things lists no Zombie Dog. Type 2 is the dog; type 65 is Wild Things-only.",
-  "Ivy Plant": "neither Flashback nor Wild Things lists any plant, and the label sat on two type ids (34 and 35) at once.",
-  "Dorothy": "not an Evil Resource name, and Flashback's roster does not list it. Type 51 waits for a better source."
+  "Ivy Plant": "neither Flashback nor Wild Things lists any plant, and the label sat on two type ids (34 and 35) at once. Back on types 34 and 35 (build-ahead 12/23): the published table matches both HP rows exactly, and two builds of one plant is what the models show.",
+  "Dorothy": "not an Evil Resource name, and Flashback's roster does not list it. Type 51 waits for a better source. Back on type 51 as \"Dorothy\" (build-ahead 12/23): the published HP table lands on type 51 alone."
  },
  "tier_counts": {
-  "unverified": 1,
-  "supported": 19,
+  "unverified": 14,
+  "supported": 22,
   "forced": 4,
-  "unnamed": 29,
-  "inferred": 1
+  "inferred": 12,
+  "unnamed": 2
  },
  "types": {
   "0": {
@@ -439,11 +439,14 @@
     400,
     500
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Rat",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Outbreak (Drawing room, Tunnel) and End of the Road (Tunnel), HP 1 to 500, own model E04_00 and sound bank E04_00_065.snp. E04_00 matches the File 2 gallery picture titled RAT (pri_g048, disc text). Tracker: Mouse.",
+   "roster_gaps": [
+    "End of the Road",
+    "Outbreak"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -451,7 +454,13 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Mouse"
+   ],
+   "kind": "creature",
+   "grade": "inferred: visual (disc gallery title); tracker agrees on the animal",
+   "name_switch": "tracker"
   },
   "5": {
    "type": 5,
@@ -686,11 +695,13 @@
     300,
     800
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "\"Dorothy\" (Pod)",
+   "tier": "inferred",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Flashback Intensive care unit only, with \"Dorothy\" (51), HP 200 / 300 / 800. A hit on type 51 sets a reaction timer on every type 11 and 14 (0x5512f0, _docs/dorothy.md, DISC). E11_00 is a pod with an eye. Tracker: Drainer.",
+   "roster_gaps": [
+    "Flashback"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -698,7 +709,13 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Drainer"
+   ],
+   "kind": "boss part",
+   "grade": "inferred: part of \"Dorothy\" (disc code)",
+   "name_switch": "parts"
   },
   "12": {
    "type": 12,
@@ -718,11 +735,13 @@
     300,
     800
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "\"Dorothy\" (Stalk)",
+   "tier": "inferred",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Flashback Intensive care unit only, with \"Dorothy\" (51), HP 200 / 300 / 800. E12_00 is an ornate plant body (_docs/dorothy.md), own sound bank E12_00_074.snp (File 2). Tracker: Drainer.",
+   "roster_gaps": [
+    "Flashback"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -730,7 +749,13 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Drainer"
+   ],
+   "kind": "boss part",
+   "grade": "inferred: part of \"Dorothy\" (placement)",
+   "name_switch": "parts"
   },
   "13": {
    "type": 13,
@@ -782,11 +807,13 @@
     300,
     800
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "\"Dorothy\" (Tendril)",
+   "tier": "inferred",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Flashback Intensive care unit only, with \"Dorothy\" (51), HP 200 / 300 / 800. Reacts when type 51 is hit (0x5512f0, DISC). E14_00 is a tendril. Tracker: Drainer.",
+   "roster_gaps": [
+    "Flashback"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -794,7 +821,13 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Drainer"
+   ],
+   "kind": "boss part",
+   "grade": "inferred: part of \"Dorothy\" (disc code)",
+   "name_switch": "parts"
   },
   "15": {
    "type": 15,
@@ -820,16 +853,21 @@
     2500,
     3000
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Nyx Tyrant",
+   "tier": "inferred",
+   "er_slugs": [
+    "nyx"
+   ],
+   "why": "End of the Road Rooftop - Elevated railway only (and Showdown 2 / 3), one per set beside Nyx's core (44) and body (42). The guide bestiary files it as Nyx's Tyrant part; its HP is the dial on core damage (bestiary review, DISC). Own model E15_00. Tracker: Nyx-Tyrant.",
    "roster_gaps": [],
    "model_variants": {
     "disc2": [
      0
     ]
-   }
+   },
+   "kind": "boss part",
+   "grade": "inferred: part of Nyx (placement, bestiary, tracker)",
+   "name_switch": "parts"
   },
   "16": {
    "type": 16,
@@ -941,7 +979,7 @@
     1250,
     1450
    ],
-   "name": "Giga Bite",
+   "name": "Mega Bite",
    "tier": "forced",
    "er_slugs": [
     "giga-bite"
@@ -984,10 +1022,12 @@
     6800,
     7200
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Queen Leech",
+   "tier": "inferred",
+   "er_slugs": [
+    "queen-leech"
+   ],
+   "why": "Named from the room and the ending flags. The disc places type 19 only in The Hive, room 33 Underpass entrance (and the Showdown scenarios r021 and r023), at boss-scale HP (2,800 to 7,200 across its placements), and its death raises the Hive ending flags S15 and S56 (type 19's own code, _docs/audits/level-flags-mine-2026-12.md section 7). Evil Resource lists exactly one boss in The Hive, Queen Leech. Separately, the published bestiary's Leeches section, table 3, matches type 19's disc HP row alone (fingerprint grade forced, enemy-attack-map.json); the name does not rest on it, so that match stays an independent check. The obsrv wiki's Showdown pages and the community tracker call the versus boss Giant Leech (tracker: G.Leech).",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -996,7 +1036,10 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Giant Leech"
+   ]
   },
   "20": {
    "type": 20,
@@ -1026,10 +1069,12 @@
     4200,
     4600
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Regis Licker",
+   "tier": "supported",
+   "er_slugs": [
+    "regis-licker"
+   ],
+   "why": "Hellfire only (Apple Inn rooms; 7 damageable placements, own model E20_00 at scale 1.3, own sound bank E20_00_082.snp on both discs). The published bestiary Lickers table 2 (2,000 / 3,000 / 3,600 / 4,200 single, 2,800 / 3,600 / 4,000 / 4,600 online) lands on type 20 alone in both modes (grade forced). Hellfire's Evil Resource roster lists Regis Licker beside Licker (type 0). The community tracker calls it Suspended.",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -1038,7 +1083,15 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "named_by": "hp_fingerprint",
+   "aka": [
+    "Suspended",
+    "Licker β"
+   ],
+   "kind": "creature",
+   "grade": "ref: HP fingerprint forced; roster lists it; disc-consistent",
+   "name_switch": "fingerprint"
   },
   "22": {
    "type": 22,
@@ -1316,11 +1369,17 @@
     120,
     200
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
-   "roster_gaps": []
+   "name": "G-Embryo",
+   "tier": "supported",
+   "er_slugs": [
+    "g-embryo"
+   ],
+   "why": "Below Freezing Point only, 26 placements at 20 to 200 HP. The published G-Mutant table 2 (20~40 up to 120~200) lands on type 30 alone in both modes (grade forced). Its type-table row draws E29_01, a G-Type (type 29) model, so it is a G-Type form on the disc too. Tracker: G-Embyro [sic].",
+   "roster_gaps": [],
+   "named_by": "hp_fingerprint",
+   "kind": "creature",
+   "grade": "ref: HP fingerprint forced; roster lists it; model shared with G-Type (disc)",
+   "name_switch": "fingerprint"
   },
   "32": {
    "type": 32,
@@ -1449,10 +1508,10 @@
     2000,
     2500
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Ivy Plant",
+   "tier": "inferred",
    "er_slugs": [],
-   "why": null,
+   "why": "Elimination 2 only (Suspension bridge, Hospital back gate), 10 placements, the same HP row as type 35 (the published Ivy Plant table fits both). A separate build: own models E34_00 to E34_02, motion set 44 against 35's 16, sound bank E34_00_099.snp. Tracker: Tentacles.",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -1465,7 +1524,13 @@
      1,
      2
     ]
-   }
+   },
+   "aka": [
+    "Tentacles"
+   ],
+   "kind": "plant",
+   "grade": "inferred: variant of Ivy Plant (HP fingerprint shared with 35)",
+   "name_switch": "parts"
   },
   "35": {
    "type": 35,
@@ -1487,11 +1552,14 @@
     2000,
     2500
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Ivy Plant",
+   "tier": "inferred",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Flashback (Auxiliary building halls, Intensive care unit) and Wild Things, 24 placements, 1,000 / 1,500 / 2,000 / 2,500. The published Ivy Plant table matches type 35 and type 34 exactly and nothing else (grade ambiguous between the two). Own model E35_00 and sound bank E35_00_100.snp. Tracker: Ivy Plant. No Evil Resource page.",
+   "roster_gaps": [
+    "Flashback",
+    "Wild Things"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -1499,7 +1567,10 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "kind": "plant",
+   "grade": "ref: HP fingerprint (shared with 34); tracker agrees",
+   "name_switch": "parts"
   },
   "36": {
    "type": 36,
@@ -1604,11 +1675,13 @@
     600,
     1000
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Cocoon Threads",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Below Freezing Point B5F computer room only, one per mode, on the floor at (1033, -1790, 1718), HP 400 / 550 / 600 / 1,000. Not an attacker: its File 1 code (main 0x556e40, states 0x6d57b0) waits for a player in sub-action 0xd7 / 0xd8 (the button-mash escape that player action 12 starts), follows that player, and on 0xd9 (player action 23, which the room script issues) fades out and sets a per-slot byte that keeps it gone. It stands inside the room's event zones 81 and 142; event 81 walks the player to (1030, -1800, 1805) facing it and runs player action 35. The room's examine point 0 reads \"A huge cocoon.\" (r035.bin 112), and the next line in the same table, 113, reads \"It's fixed the wall via thin, sticky strands. Will you remove the threads?\". E38_00 renders as a hanging curtain of white strands. Name built from those two lines; no outside source names it (tracker: ID:38). Evidence: extracted_data/combat/creature-types-38-56-19.json.",
+   "roster_gaps": [
+    "Below Freezing Point"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -1616,7 +1689,14 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Huge Cocoon",
+    "sticky strands"
+   ],
+   "kind": "object",
+   "grade": "disc-consistent: disc text in its room, code removes it on the scripted action; the text-to-type tie is by room and position, not a code pointer",
+   "name_switch": "disc1223"
   },
   "41": {
    "type": 41,
@@ -1649,10 +1729,13 @@
     12000,
     13000
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Tyrant",
+   "tier": "supported",
+   "er_slugs": [
+    "tyrant",
+    "tyrant-r"
+   ],
+   "why": "End of the Road (and Showdown 2 / 3), 22 damageable rows, 4,000 to 13,000 HP, plus four 32,767 props. The published T-103 table 1 lands on type 41 alone in both modes (grade forced), and its handler holds the bestiary's T-103 attack rows (mips-re-notes). End of the Road's roster lists Tyrant and Tyrant-R. Own models E41_00 to E41_03 and sound bank E41_00_104.snp; File 2 variant 4 draws Nyx's body E42_00.",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -1664,7 +1747,15 @@
      2,
      3
     ]
-   }
+   },
+   "named_by": "hp_fingerprint",
+   "aka": [
+    "T-103",
+    "Tyrant R"
+   ],
+   "kind": "creature",
+   "grade": "ref: HP fingerprint forced; roster lists it; disc-consistent",
+   "name_switch": "fingerprint"
   },
   "42": {
    "type": 42,
@@ -1690,10 +1781,12 @@
     5000,
     5800
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Nyx Body",
+   "tier": "inferred",
+   "er_slugs": [
+    "nyx"
+   ],
+   "why": "End of the Road Rooftop - Elevated railway only, one per set with Nyx's core (44) and Tyrant (15). The guide bestiary files it as Nyx's Body part; Tyrant (41) variant 4 draws this type's model E42_00 with its motion set. Tracker: Nyx.",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -1702,7 +1795,10 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "kind": "boss part",
+   "grade": "inferred: part of Nyx (placement, bestiary, shared model)",
+   "name_switch": "parts"
   },
   "43": {
    "type": 43,
@@ -1859,11 +1955,13 @@
    "hp_seen": [
     1
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Rafflesia",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Wild Things Terrarium Dome only, 2 placements at 1 HP beside the Flying Bugs; File 2 draws type 48 variant 1 with E46_00. Three models (a spotted bulb, a closed and an open pod). Name: the community tracker's label.",
+   "roster_gaps": [
+    "Wild Things"
+   ],
    "model_variants": {
     "disc1": [
      0,
@@ -1875,7 +1973,13 @@
      1,
      2
     ]
-   }
+   },
+   "aka": [
+    "Bulb Plant"
+   ],
+   "kind": "plant",
+   "grade": "ref: community tracker only; model visual",
+   "name_switch": "tracker"
   },
   "48": {
    "type": 48,
@@ -1894,11 +1998,13 @@
     1,
     50
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Flying Bug",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Wild Things Terrarium Dome only, 6 placements. Single player reads 1 / 1 / 1 / 50, which only type 48 carries (grade forced on the single-player row; the online row is 1 HP everywhere and fits 19 types). Own model E48_00 and sound bank E48_00_111.snp. The guide bestiary and the community tracker both say Flying Bug. No Evil Resource page, so the roster check cannot pass.",
+   "roster_gaps": [
+    "Wild Things"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -1906,7 +2012,11 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "named_by": "hp_fingerprint",
+   "kind": "creature",
+   "grade": "ref: HP fingerprint forced (single player); tracker agrees",
+   "name_switch": "fingerprint"
   },
   "49": {
    "type": 49,
@@ -1968,11 +2078,13 @@
     13500,
     14200
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "\"Dorothy\"",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Flashback only: one placement in the Intensive care unit plus seven copies above the hall. The published \"Dorothy\" table (6,000 / 8,000 / 9,500 / 10,200 single, 9,000 / 12,000 / 13,500 / 14,200 online) lands on type 51 alone (grade forced). No model of its own (the plant is the room model; type 51 is its hit box, _docs/dorothy.md), own sound bank E51_00_114.snp, and its death sets story flag 44 (disc). Tracker: \"Dorothy\".",
+   "roster_gaps": [
+    "Flashback"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -1980,7 +2092,14 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "named_by": "hp_fingerprint",
+   "aka": [
+    "Dorothy"
+   ],
+   "kind": "creature",
+   "grade": "ref: HP fingerprint forced; tracker agrees; boss flag disc",
+   "name_switch": "fingerprint"
   },
   "52": {
    "type": 52,
@@ -1996,11 +2115,16 @@
     "prop": 2
    },
    "hp_seen": [],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Train",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": []
+   "why": "Below Freezing Point Marshaling yard only, two props, no model. Name: the community tracker's label only. Not an enemy.",
+   "roster_gaps": [
+    "Below Freezing Point"
+   ],
+   "kind": "object",
+   "grade": "ref: community tracker only",
+   "name_switch": "objects"
   },
   "54": {
    "type": 54,
@@ -2020,11 +2144,13 @@
    "hp_seen": [
     1
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Claymore",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "End of the Road (and Elimination 3), 72 placements at 1 HP. The claymore handler is traced (0x55B250, 200 cm front-arc trigger, mips-re-notes, DISC); File 2 E54_00 reads FRONT TOWARD ENEMY; own sound bank E54_00_117.snp. The guide bestiary's Unidentified row says \"Mines.\"; tracker: Mine.",
+   "roster_gaps": [
+    "End of the Road"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -2033,7 +2159,13 @@
      0,
      1
     ]
-   }
+   },
+   "aka": [
+    "Mine"
+   ],
+   "kind": "trap",
+   "grade": "disc-consistent: handler and model; tracker agrees",
+   "name_switch": "tracker"
   },
   "55": {
    "type": 55,
@@ -2092,10 +2224,12 @@
     "prop": 12
    },
    "hp_seen": [],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Leech Tentacles",
+   "tier": "inferred",
+   "er_slugs": [
+    "queen-leech"
+   ],
+   "why": "The Hive Underpass entrance only (and Showdown 1 / 3), two per set at the Queen Leech's (type 19) own x / z, 130 cm above it, props at 32,767 HP. File 1 code reached from its main function 0x55eab0 creates attack descriptor 72 (0x55f0b4, a3 = 72), and File 2 has the same code at 0x562f80. Descriptor 72 deals E 100-200, N 250-350, H 250-400, VH 300-450, the published Queen Leech \"Tentacle Attack\" row exactly, all four difficulties. E56_00 is a bundle of red fleshy strands; six motions. Tracker: L.Tentacles.",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -2104,7 +2238,13 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "L.Tentacles"
+   ],
+   "kind": "boss part",
+   "grade": "disc-consistent: delivers the Queen Leech Tentacle Attack (descriptor 72, both discs; published row match); name from the attack and the tracker",
+   "name_switch": "disc1223"
   },
   "57": {
    "type": 57,
@@ -2122,11 +2262,16 @@
    "hp_seen": [
     1
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Sniper",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": []
+   "why": "End of the Road In front of Apple Inn only, one placement at 1 HP, no model, own sound bank E57_00_120.snp (File 2). Name: the community tracker's label only; what it does is not traced.",
+   "roster_gaps": [
+    "End of the Road"
+   ],
+   "kind": "hazard",
+   "grade": "ref: community tracker only",
+   "name_switch": "tracker"
   },
   "58": {
    "type": 58,
@@ -2150,11 +2295,16 @@
     300,
     800
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Gas Tank",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Desperate Times, The Hive, Underbelly and Wild Things, 32 placements, HP 200 / 300 / 800, no motions. E58_00 is a red can labelled GASOLINE, E58_01 a tank with a valve wheel. Name: the community tracker's Gas.Tank. What a hit does is not traced. Not an enemy.",
+   "roster_gaps": [
+    "Desperate Times",
+    "The Hive",
+    "Underbelly",
+    "Wild Things"
+   ],
    "model_variants": {
     "disc1": [
      0,
@@ -2164,7 +2314,13 @@
      0,
      1
     ]
-   }
+   },
+   "aka": [
+    "Fuel Can"
+   ],
+   "kind": "object",
+   "grade": "ref: community tracker; model text",
+   "name_switch": "objects"
   },
   "59": {
    "type": 59,
@@ -2192,11 +2348,14 @@
     950,
     1000
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Hands",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Outbreak Women's bathroom and Desperate Times Autopsy room, HP 200 to 1,000. Its handler triggers grab kind 17, the Foot Grab / Foot Bite Loop pair (mips-re-notes, DISC). E59_00 is two zombie forearms. Name: the community tracker's label.",
+   "roster_gaps": [
+    "Desperate Times",
+    "Outbreak"
+   ],
    "model_variants": {
     "disc1": [
      0
@@ -2204,7 +2363,13 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Grabbing Arms"
+   ],
+   "kind": "creature",
+   "grade": "ref: community tracker; grab code disc",
+   "name_switch": "tracker"
   },
   "60": {
    "type": 60,
@@ -2225,11 +2390,16 @@
     1,
     5000
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Fire",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": []
+   "why": "Hellfire (Apple Inn square, Corridor) and Elimination 2, 43 placements, no model. Room fires are enemy type 60: handler 0x6cc7c0, one flare attack (desc 111), never in the victim list, so it cannot be hit (combat-datamine-notes, DISC, File 1). Tracker: Fire.",
+   "roster_gaps": [
+    "Hellfire"
+   ],
+   "kind": "hazard",
+   "grade": "disc-consistent: handler traced; tracker agrees",
+   "name_switch": "tracker"
   },
   "61": {
    "type": 61,
@@ -2260,11 +2430,22 @@
     300,
     800
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Typewriter",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": [],
+   "why": "Every story level, single player only (one online placement), HP 1 to 800, no motions. E61_00 a typewriter, E61_01 one on a stone pedestal. Evil Resource's Miscellaneous objects pages and the tracker both say Typewriter. Not an enemy.",
+   "roster_gaps": [
+    "Below Freezing Point",
+    "Decisions, Decisions",
+    "Desperate Times",
+    "End of the Road",
+    "Flashback",
+    "Hellfire",
+    "Outbreak",
+    "The Hive",
+    "Underbelly",
+    "Wild Things"
+   ],
    "model_variants": {
     "disc1": [
      0,
@@ -2274,7 +2455,10 @@
      0,
      1
     ]
-   }
+   },
+   "kind": "save point",
+   "grade": "ref: Evil Resource object page and tracker; model visual",
+   "name_switch": "objects"
   },
   "62": {
    "type": 62,
@@ -2295,10 +2479,12 @@
    "hp_seen": [
     1
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Nyx Flesh Bomb",
+   "tier": "inferred",
+   "er_slugs": [
+    "nyx"
+   ],
+   "why": "End of the Road Rooftop - Elevated railway only, six per set at 1 HP with Nyx. E62_00 is a fleshy ball; recordings show the six parked at y 1000 between throws (mips-re-notes). Named for the published Nyx attack Flesh Bomb. Tracker: ID:62 (no name).",
    "roster_gaps": [],
    "model_variants": {
     "disc1": [
@@ -2307,7 +2493,10 @@
     "disc2": [
      0
     ]
-   }
+   },
+   "kind": "boss part",
+   "grade": "inferred: Nyx projectile (placement, model, recordings)",
+   "name_switch": "parts"
   },
   "63": {
    "type": 63,
@@ -2328,16 +2517,25 @@
    "hp_seen": [
     1
    ],
-   "name": null,
-   "tier": "unnamed",
-   "er_slugs": [],
-   "why": null,
+   "name": "Mega Bite (rolling)",
+   "tier": "inferred",
+   "er_slugs": [
+    "giga-bite"
+   ],
+   "why": "Underbelly East tunnel only (and Showdown 2 / 3), four per set at 1 HP with Gigabyte (64) and Giga Bite (18). E63_00 is a curled flea with the Giga Bite texture (mips-re-notes). Tracker: Megabytes (its name for the Giga Bite swarm is Megabyte).",
    "roster_gaps": [],
    "model_variants": {
     "disc2": [
      0
     ]
-   }
+   },
+   "aka": [
+    "Megabytes",
+    "Rolling Flea"
+   ],
+   "kind": "boss part",
+   "grade": "inferred: variant of Giga Bite (texture, placement, tracker)",
+   "name_switch": "parts"
   },
   "64": {
    "type": 64,
@@ -2365,11 +2563,21 @@
     5200,
     5800
    ],
-   "name": null,
-   "tier": "unnamed",
+   "name": "Giga Bite",
+   "tier": "unverified",
    "er_slugs": [],
-   "why": null,
-   "roster_gaps": []
+   "why": "Underbelly (and Showdown 2 / 3) East tunnel only. The published Fleas table 2 (2,000 / 3,800 / 4,500 / 5,200 single, 3,000 / 4,200 / 5,000 / 5,800 online) lands on type 64 alone (grade forced). Its type-table row draws the Giga Bite model E18_00 at scale 3.0 (disc), so on the disc it is a giant Giga Bite; own sound bank E64_00_127.snp. Guide bestiary and tracker: Gigabyte. Evil Resource has no page for it.",
+   "roster_gaps": [
+    "Underbelly"
+   ],
+   "named_by": "hp_fingerprint",
+   "aka": [
+    "Gigabyte",
+    "Flea Man"
+   ],
+   "kind": "creature",
+   "grade": "ref: HP fingerprint forced; model shared with Giga Bite (disc); tracker agrees",
+   "name_switch": "fingerprint"
   },
   "65": {
    "type": 65,

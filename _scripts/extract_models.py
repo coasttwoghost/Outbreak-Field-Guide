@@ -133,6 +133,12 @@ def textures(d, off, count):
 
 
 TEX_OUT = None   # set by main_all: where tex_png writes the PNGs
+# --tex-fallback0 (12/23, off by default): a texture number past the model's own pictures (the stand-in NPC files
+# N08 = N33 = N37 = N57 = N60 = N61, HN80, prop OBJ02_05_A_00 name texture 1 and carry one picture) is drawn with
+# picture 0, whose sheet their UVs fit. DISC: the game asks its texture table for id base + n (File 2 0x1d3c40, base
+# 0x1000 + 8 x slot set at 0x5bfad4), misses, and falls back to id 0xFF0 (0x1d3cb0), a slot the .tm2 list loader
+# (0x1d4b50) fills by name; which picture sits there in a real run is not read. Off, they keep the grey default.
+TEX_FALLBACK0 = '--tex-fallback0' in sys.argv
 
 
 def tex_png(d):
@@ -166,6 +172,19 @@ def tex_png(d):
                 name = f'{hashlib.md5(raw).hexdigest()[:16]}.png'
                 if TEX_OUT is not None and not (TEX_OUT / name).exists():
                     im.save(TEX_OUT / name, optimize=True, transparency=im.info.get('transparency'))
+            elif it in (2, 3):
+                # 12/23 (cutscene props, Outbreak OBJ23_00_A..H): direct colour, 32-bit RGBA (type 3) or 24-bit RGB
+                # (type 2), as textures() reads them. Returned None before, so those props drew flat grey. Alpha
+                # doubled like the palettes' (0x80 opaque); 24-bit pictures are opaque
+                st = 4 if it == 3 else 3
+                px = bytearray()
+                for i in range(w * h):
+                    q = img[st * i:st * i + st]
+                    px += bytes((q[0], q[1], q[2], min(255, q[3] * 2) if st == 4 else 255))
+                im = Image.frombytes('RGBA', (w, h), bytes(px))
+                name = f'{hashlib.md5(raw).hexdigest()[:16]}.png'
+                if TEX_OUT is not None and not (TEX_OUT / name).exists():
+                    im.save(TEX_OUT / name, optimize=True)
         except (AssertionError, struct.error):
             pass
         out.append(name)
@@ -356,6 +375,8 @@ def parse(d):
             for si, s in enumerate(st):
                 mid = mats[smat[si]] if si < len(smat) and smat[si] < len(mats) else 0
                 tx = mtex.get(mid, mid)
+                if TEX_FALLBACK0 and tx >= len(tex):
+                    tx = 0
                 for a in range(len(s) - 2):
                     tri = s[a:a + 3]
                     if len(set(tri)) < 3:

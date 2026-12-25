@@ -320,6 +320,13 @@ local function try(fn, ...)
   return nil
 end
 
+-- 12/22: a pickup record that holds an item, the same test as game_reader.is_item. The Handgun is item type 0,
+-- so type > 0 hid every Handgun: held, it has a holder; on the floor, a world object or rounds.
+function ISITEM(it)
+  local c = it.count or 0
+  return (it.type or 0) > 0 or (it.pick or 0) > 0 or ((it.present or 0) ~= 0) or (c > 0 and c < 0xFFFF)
+end
+
 INITED = false
 
 function BRIDGE_INIT()
@@ -387,7 +394,8 @@ function BRIDGE_SNAP()
     local live = {}
     for i = 1, 32 do
       local it = cur.roomitem[i]
-      if type(it) == 'table' and it.id ~= -1 and (it.type or 0) > 0 then
+      -- 12/22: not a type test (the Handgun is type 0): ISITEM is game_reader.is_item
+      if type(it) == 'table' and it.id ~= -1 and ISITEM(it) then
         it.slot = i
         live[#live + 1] = it
       end
@@ -399,7 +407,9 @@ function BRIDGE_SNAP()
   local all = {}
   for i = 1, 255 do
     local it = try(tracker.getItem2, i)
-    if type(it) == 'table' and (it.number or 0) > 0 and (it.type or 0) > 0 then
+    -- 12/22: point 255 is filed as byte 0 ((point + 1) & 0xFF); a 0 under a room is that point (game_reader._pickups)
+    if type(it) == 'table' and (it.number or 0) == 0 and (it.roomid or 0) ~= 0 then it.number = 256 end
+    if type(it) == 'table' and (it.number or 0) > 0 and ISITEM(it) then
       it.slot = i
       all[#all + 1] = it
     end
@@ -722,7 +732,11 @@ class VirusEstimator:
                 mask bytes of item0xx.dat, identical in every File 2 scenario.
                 A second dose restarts the pause, it does not extend it; and
                 while a pause runs, hits add no virus either. Nothing in the
-                game ever lowers the gauge.
+                game ever lowers the gauge. With the "pause" stamp (PAUSE_FIX,
+                off by default) the teammate's own record is read for cures too:
+                health rising, poison clearing, a cure-arm bit first set. With the
+                "inv" stamp (INV_FIX, off by default) the item ids that leave are
+                followed, and one dropped, handed over or traded is not a cure.
 
     File 1 differs, and has its own layout (LAYOUT) and rules: no gas mode,
     no Charm, Yoko ticks slower, the gauge always starts at 0, Daylight pins
@@ -733,7 +747,8 @@ class VirusEstimator:
     lying-still part began, so the x10 starts a moment early there.
 
     NOT modelled: the White capsule round (arms a 90 s pause on whoever it
-    hits), an item dropped on the floor (reads as used). Apart from File 1's
+    hits), an item dropped on the floor (reads as used, unless the ledger or, with
+    INV_FIX, the item ids show the drop). Apart from File 1's
     Daylight the estimate only ever goes up. `virus` itself is left exactly
     as the game reports it.
     """
@@ -767,6 +782,61 @@ class VirusEstimator:
         ("1", 1, "g", "very hard"): (4800, 11),
         ("1", 19, "s", "very hard"): (180, 5),
     }
+    # Decision W2 (2026-12-22/23), OFF unless attack-virus.json carries "virus_fix": "1222" (written by
+    # _scripts/build_bridge_attack_virus.py --virus-fix-1222). Three of type 19's five samples were cure
+    # pauses (a hit adds nothing while a cure timer runs); the clean 120 and 800 are steps of its two disc
+    # candidates, which that build folds into the table (VH 408). With the stamp these rows are dropped
+    # and the uniform-row rule in _hit_units is on. _docs/audits/virus-samples-thin-enemies-2026-12-22.md
+    MEASURED_OFF_1222 = {("1", 19, "s", "very hard")}
+    # Teammate cure pauses (2026-12-23), OFF unless the "virus_fix" stamp names "pause" (written by
+    # build_bridge_attack_virus.py --virus-fix-pause; the stamp is "+"-joined, "1222+pause" for both).
+    # A teammate's cure timers (+0xbca/+0xbcc/+0xbce; File 1 +0xbb6/+0xbb8/+0xbba) are never sent, but
+    # three things a cure does ARE on the remote record (virus-passive-model.json, disc):
+    #   * health rises: every item that heals (mask 0x01) also carries the 30 s pause (mask 0x02), and HP
+    #     is sent. Not when the heal came through the hit path from a player, which arms nothing (a
+    #     Capsule Shooter round, a First Aid Spray's splash on the players beside its user): the record
+    #     then shows a player's hit (state 3) or its attacker (+0x148/+0x149) changes to a non-enemy. On
+    #     the local player 20 heals looked like that, none with a timer load; none of the 368 that loaded did;
+    #   * poison clears (status bit 0x01): every item that clears it carries the 30 s pause. Bleeding is
+    #     left out, it wears off by itself (38 of 39 local bleed clears had no cure);
+    #   * the cure-arm bits (+0xbbc, File 1 +0xba4: 0x08 90 s, 0x10 180 s, 0x20 30 s): the receive path
+    #     replays the item use, which sets the bit, and only the local tick clears it, so on a remote record
+    #     it is sticky. Only its first rise per class is a reading; later doses do not show. The rule takes
+    #     the first rise alone, for a teammate and for the self-test's stand-in (whose bits do clear) alike.
+    # Measured on the local player over the play recs (exact timers): 396 of 480 timer loads showed one of
+    # the three within 75 frames before. The audit: _docs/audits/bridge-virus-fix-buildahead-2026-12-23.md
+    PAUSE_FIX = "pause"
+    # The inventory cure rule (2026-12-23), OFF unless the "virus_fix" stamp names "inv" (written by
+    # build_bridge_attack_virus.py --virus-fix-inv). Without it a recovery item that leaves the bag is a cure
+    # unless a mix product appears in the same bag, someone else gains that type, or the ledger saw that
+    # seat drop or hand over that type. With it the item ids are followed as well, and an item is not a cure
+    # when the id that left is (a) still in the same bag under another type (a trade: the game rewrites
+    # both records' types in one poll: 11/01, a Green Herb's record became type 207 x30 as the partner's
+    # became the Green Herb, which the partner used a second later),
+    # (b) in another player's bag, (c) on the floor or held by another seat in the item ledger, or (d) its
+    # inventory slot now holds an item the player did not have (swapped for a pickup: a full bag drops the
+    # chosen item where the new one goes). Self-test, local timers as truth: 120 of the 173 inventory cures
+    # had no timer load; 85 were drops (81 of them swaps), 17 trades, 10 handovers, 5 items used on another
+    # player, 3 other. _docs/audits/bridge-virus-fix-buildahead-2026-12-23.md, "The inventory cure rule".
+    INV_FIX = "inv"
+    # Gas after a teammate's door (2026-12-23), OFF unless the "virus_fix" stamp names "door". On Desperate
+    # Times the estimate runs about 5 points ahead per gassed room a teammate walks into on his own (12/19
+    # David +31.45 at the 50 step over 5 entries, 12/05 George +25.14 over 5), whatever his time in gas. Why is
+    # open: his gas bit agrees with the disc schedule, and his streamed position moves about 60 frames after
+    # the room change, so it is not a long load. With the fix, for GAS_HOLD frames after a lone room change
+    # his gas bit is not counted (his other rates are). It fits 3 of 4 DT crossings; 11/29 Jim goes +3.19 to
+    # -7.20. _docs/audits/teammate-virus-2026-12-23.md.
+    DOOR_FIX = "door"
+    GAS_HOLD = 300          # frames, with DOOR_FIX
+    GAS_HOLD_ALL = False    # True: after every room change of his; False: only one he made alone (scored best)
+    # A revive on a remote record (2026-12-23), OFF unless the stamp names "revive". A recovery item used on a
+    # downed teammate gets him up on his machine, but this machine's copy of his record can keep HP 0 and the
+    # down bit for tens of seconds (12/18 Wild Things, Cindy: item recorded at frame 78260, down bit until
+    # 80652), and the down tick (x60) ran all that time. With the fix, once a cure is counted while the down
+    # bit is set, that bit is ignored until it clears; a new down after that counts again.
+    REVIVE_FIX = "revive"
+    ARM = {0x08: 90, 0x10: 180, 0x20: 30}
+    POISON = 0x01
     # item type -> seconds the gauge stands still after using it (312, Daylight, is absent: none)
     CURE = {**{k: 30 for k in (300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 313, 314, 315)},
             316: 90, 317: 180}
@@ -796,6 +866,8 @@ class VirusEstimator:
     def __init__(self):
         self._reset()
         self.attacks = {}
+        self.fix = None         # attack-virus.json's "virus_fix" stamp, if any (MEASURED_OFF_1222)
+        self.fixes = set()      # ... split on "+": "1222" (decision W2), "pause" (teammate cure pauses), "inv"
         self.told = {}          # slot -> a gauge figure a teammate read out, waiting for the next poll
         self.file = None        # which game is running: 1 or 2
         self.ram = Ram()
@@ -806,8 +878,14 @@ class VirusEstimator:
             if f:
                 doc = json.loads(f.read_text(encoding="utf-8"))
                 self.attacks = doc.get("games") or {}        # "1" / "2" -> enemy type -> attacks
+                self._stamp(doc.get("virus_fix"))           # "1222": decision W2's fixes are on
         except Exception:                           # noqa: BLE001 - the fallback covers it
             self.attacks = {}
+
+    def _stamp(self, fix):
+        """attack-virus.json's "virus_fix": None, or "+"-joined from "1222", "pause", "inv" ("1222+pause+inv")."""
+        self.fix = fix
+        self.fixes = set(str(fix).split("+")) if fix else set()
 
     DIFF = {"easy": 0, "normal": 1, "hard": 2, "very hard": 3}
 
@@ -876,6 +954,8 @@ class VirusEstimator:
         if L["npc"]:
             npc = struct.unpack_from("<H", rec, L["npc"][0])[0]
             out["npc"], out["cls"] = npc, rec[L["npc"][1]] & 7
+        if self.PAUSE_FIX in self.fixes:
+            out["arm"] = flags2 & 0x38                          # the cure-arm bits (PAUSE_FIX)
         out["master"] = self.ram.u8(L["master"] + out["room"] * 4)
         if out["akind"] == 2:
             count = self.ram.u8(L["count"]) or 0
@@ -904,8 +984,9 @@ class VirusEstimator:
             return 0.0, "none: hit by a player or partner", there
         if named and "atype" in raw and str(raw["atype"]) in table:
             types, kind, how = {raw["atype"]}, "g" if raw["state"] == 5 else "s", "attacker named by the game"
-            seen = self.MEASURED.get((str(game.get("currentFile")), raw["atype"], kind, diff))
-            if seen:                            # a live reading beats averaging rows that collide
+            key = (str(game.get("currentFile")), raw["atype"], kind, diff)
+            seen = self.MEASURED.get(key)
+            if seen and not ("1222" in self.fixes and key in self.MEASURED_OFF_1222):    # a live reading beats averaging rows that collide
                 return float(seen[0]), f"measured live, {seen[1]} samples", there
         else:
             types, kind, how = {e[0] for e in there if 0 < (e[2] or 0) < 0x8000}, None, "enemies in the room"
@@ -922,6 +1003,12 @@ class VirusEstimator:
                     (", health clipped at 0/1" if clipped else ""), there
             if kind is None:
                 break
+        if "1222" in self.fixes and kind is not None:     # named, and no row deals that much (two hits merged
+            # in one sample, a clipped hit): if every row of this type and kind carries the same virus, the
+            # damage could not have changed the answer. Only ever replaces the typical guess. (W2, G-Type)
+            same = {a[col][2] for a in table.get(str(raw["atype"]), ()) if a[0] == kind}
+            if len(same) == 1:
+                return float(same.pop()), f"every attack of this kind carries it, {how}", there
         return typical, f"typical: no attack deals that, {how}", there
 
     def _reset(self):
@@ -945,6 +1032,13 @@ class VirusEstimator:
         self.rose = {}          # slot -> frame that player's HP last went up by a heal's worth
         self.owed = {}          # slot -> frame of a local door load this teammate did not share (LOCAL_LOAD)
         self.mate_door = {}     # slot -> frame this teammate last changed room
+        self.poison = {}        # slot -> poisoned at the last look (PAUSE_FIX)
+        self.arm = {}           # slot -> cure-arm bits ever seen set this scenario (PAUSE_FIX)
+        self.atk = {}           # slot -> (attacker kind, index) at the last look (PAUSE_FIX)
+        self.held = {}          # slot -> the bag by item id at the last look (INV_FIX)
+        self.not_cure = {}      # slot -> [(item type, why)] losses the INV_FIX rule did not count, this poll
+        self.revived = {}       # slot -> a cure was counted while downed; its down bit is stale (REVIVE_FIX)
+        self.gas_hold = {}      # slot -> frames left in which his gas bit is not counted (DOOR_FIX)
 
     def _per_frame(self, p, raw: dict | None = None, scenario: str = "") -> float | None:
         """Percent of gauge added per frame, by the tick's own arithmetic for the running game."""
@@ -1001,9 +1095,58 @@ class VirusEstimator:
         return {(e.get("from"), e.get("type")) for e in log.get("events") or []
                 if e.get("k") in ("drop", "handover") and frames - 60 <= (e.get("f") or 0) <= frames}
 
-    def _cures_used(self, players, put_down: set = frozenset()) -> dict:
+    @staticmethod
+    def _held(p) -> dict:
+        """The bag by item id (INV_FIX): {"all": {id: type}, "slots": [id per inventory slot, None if empty]}."""
+        out, slots = {}, []
+        for where in ("inventory", "specialInventory"):
+            for it in p.get(where) or []:
+                ok = isinstance(it, dict) and it.get("id", -1) != -1 and (it.get("type") or 0) > 0
+                if ok:
+                    out[it["id"]] = it["type"]
+                if where == "inventory":
+                    slots.append(it["id"] if ok else None)
+        return {"all": out, "slots": slots}
+
+    def _not_used(self, s, kind: int, held: dict, items: dict) -> str | None:
+        """Why the `kind` that just left seat s's bag was not used (INV_FIX), or None if one of them was.
+
+        held: slot -> _held() now; items: the item ledger's {id: row}, or {} without one."""
+        old, new = self.held.get(s), held.get(s)
+        if old is None or new is None:
+            return None
+        gone = [i for i, t in old["all"].items() if t == kind and new["all"].get(i) != kind]
+        if not gone:
+            return None                                  # the count fell on a record still held: a dose used
+        why = None
+        for i in gone:
+            row = items.get(str(i)) or {}
+            j = old["slots"].index(i) if i in old["slots"] else None
+            took = new["slots"][j] if j is not None and j < len(new["slots"]) else None
+            if i in new["all"]:
+                w = "still held under another type (traded or turned into something else)"
+            elif any(i in h["all"] for o, h in held.items() if o != s):
+                w = "now in another player's bag"
+            elif row.get("state") == "floor":
+                w = "on the floor (item ledger)"
+            elif row.get("state") == "held" and row.get("by") not in (None, s):
+                w = "held by another seat (item ledger)"
+            elif took is not None and took not in old["all"]:
+                w = "swapped for an item picked up into its slot"
+            else:
+                return None                              # this one was used
+            why = why or w
+        return why
+
+    def _cures_used(self, players, put_down: set = frozenset(), log: dict | None = None) -> dict:
         """slot -> seconds of cure taken since the last look. Items the ledger saw put down
-        or handed over (`put_down`, {(seat, type)}) are not cures."""
+        or handed over (`put_down`, {(seat, type)}) are not cures. With INV_FIX, `log` is the
+        item ledger's snap["itemLog"] (or None) and the item ids are followed too (_not_used)."""
+        inv = self.INV_FIX in self.fixes
+        held = {p.get("slot"): self._held(p) for p in players} if inv else None
+        ledger = ((log or {}).get("items") or {}) if inv else None
+        if inv:
+            self.not_cure = {}
         now = {p.get("slot"): self._bag(p) for p in players}
         gained = {s: {k for k, v in bag.items() if v > self.bag.get(s, {}).get(k, 0)}
                   for s, bag in now.items()}
@@ -1020,13 +1163,43 @@ class VirusEstimator:
                 handed = any(kind in g for o, g in gained.items() if o != s)  # someone else now has it
                 if (s, kind) in put_down:                                  # dropped or given, by the ledger
                     continue
+                if not mixed and not handed and inv:
+                    why = self._not_used(s, kind, held, ledger)
+                    if why:
+                        self.not_cure.setdefault(s, []).append((kind, why))
+                        continue
                 if not mixed and not handed:
                     # the three pause timers (+0xbca 30 s, +0xbcc 90 s, +0xbce 180 s) are set, not added
                     # to, and run side by side: two items at one look pause for the longer, not the sum
                     # (12/05: nine Recovery Medicines leaving at once had counted as 270 s)
                     used[s] = max(used.get(s, 0), secs)
         self.bag = now
+        if inv:
+            self.held = held
         return used
+
+    def _cure_seen(self, p, raw, frames) -> tuple:
+        """(seconds, how): a cure this teammate's own record shows since the last look (PAUSE_FIX)."""
+        slot, secs, how = p.get("slot"), 0, ""
+        by = None if raw is None else (raw["akind"], raw["aid"])
+        splash = raw is not None and raw["akind"] != 2 and (raw["state"] == 3 or self.atk.get(slot, by) != by)
+        if self.rose.get(slot) == frames and not splash:
+            secs, how = 30, "health rose (every healing item pauses 30 s)"
+        if raw is not None:
+            self.atk[slot] = by
+            poisoned = bool(raw["flags"] & self.POISON)
+            if self.poison.get(slot) and not poisoned and secs < 30:
+                secs, how = 30, "poison cleared (every item that clears it pauses 30 s)"
+            self.poison[slot] = poisoned
+            if "arm" in raw:
+                if slot not in self.arm:
+                    self.arm[slot] = raw["arm"]         # set before we looked: not a reading
+                new = raw["arm"] & ~self.arm[slot]
+                self.arm[slot] |= raw["arm"]
+                for bit, s in self.ARM.items():
+                    if new & bit and s > secs:
+                        secs, how = s, f"cure-arm bit {bit:#x} first set on their record"
+        return secs, how
 
     def _band_of(self, p, frames) -> int | None:
         """Band index if this gauge is a stand-in written from the network, else None."""
@@ -1186,6 +1359,10 @@ class VirusEstimator:
                 self.owed.pop(s, None)              # he followed through the door: loading together
                 if frames - self.local_door > self.LOAD_TOGETHER:
                     self.load[s] = self.SOLO_LOAD
+                    if self.DOOR_FIX in self.fixes:
+                        self.gas_hold[s] = self.GAS_HOLD
+                elif self.DOOR_FIX in self.fixes and self.GAS_HOLD_ALL:
+                    self.gas_hold[s] = self.GAS_HOLD
             elif local_moved and self.LOCAL_LOAD and frames - self.mate_door.get(s, -999) > self.LOAD_TOGETHER:
                 self.owed[s] = frames               # this counter stops for our load; his game does not
         self.room = rooms
@@ -1196,10 +1373,21 @@ class VirusEstimator:
             if s in self.hp_all and hp - self.hp_all[s] >= self.HEAL_RISE:
                 self.rose[s] = frames
             self.hp_all[s] = hp
-        cures = self._cures_used(players, self._put_down(snap, frames))
+        cures = self._cures_used(players, self._put_down(snap, frames), snap.get("itemLog"))
         for p in stuck:
             slot = p.get("slot")
             raw = self._raw(p, snap)
+            for kind, why in self.not_cure.get(slot, ()) if self.INV_FIX in self.fixes else ():
+                self._log(snap, "not-cure", p, item=kind, why=why)
+            if raw is not None and self.REVIVE_FIX in self.fixes:
+                if not raw["down"]:
+                    self.revived.pop(slot, None)
+                elif self.revived.get(slot):
+                    raw = dict(raw, down=False)             # revived on his machine; this copy is stale
+            if raw is not None and self.gas_hold.get(slot, 0) > 0:
+                self.gas_hold[slot] -= step
+                if raw["gas"]:
+                    raw = dict(raw, gas=False)              # still loading on his machine (DOOR_FIX)
             rate = self._per_frame(p, raw, str(game.get("scenario") or ""))
             if rate is None:
                 continue
@@ -1217,10 +1405,16 @@ class VirusEstimator:
                 self._log(snap, "given", p, seconds=secs, to=[o for o, f in self.rose.items()
                                                                 if o != slot and frames - f <= self.GIVEN])
                 secs = 0
+            if self.PAUSE_FIX in self.fixes:
+                seen, why = self._cure_seen(p, raw, frames)
+                if seen > secs:
+                    secs, how = seen, why
             if secs and frames - self.cured.get(slot, -999) > 90:
                 self.cured[slot] = frames
                 self.calm[slot] = max(self.calm.get(slot, 0), secs * 30)
                 self._log(snap, "cure", p, seconds=secs, how=how, raw=raw)
+                if raw is not None and raw["down"] and self.REVIVE_FIX in self.fixes:
+                    self.revived[slot] = True
             if slot not in self.est:
                 # first sight (or the bridge was restarted mid-run): assume the
                 # teammate has been ticking for as long as the local player has
@@ -1484,11 +1678,11 @@ class EnemyPositions:
     # base, stride, offset of the roster index, offset of HP and max HP
     POOL = {2: (0x403db0, 0xdb0, 0xbb0, 0x540), 1: (0x3ffca0, 0xd90, 0xb98, 0x544)}
     SLOTS = 50
-    BOSSES = {15: "Nyx Tyrant", 19: "Giant Leech", 20: "Suspended", 29: "G-Type",
+    BOSSES = {15: "Nyx Tyrant", 19: "Queen Leech", 20: "Suspended", 29: "G-Type",
               32: "Titan", 33: "Stalker", 41: "Tyrant", 42: "Nyx Body", 43: "Thanatos",
-              44: "Nyx Core", 45: "Axe Man", 51: "Dorothy", 64: "Gigabyte"}
-    # 64 was "Giga Bite" until 11/29: the guide's name for type 18, the swarm (ER). The boss is Gigabyte, the community
-    # tracker's label for this 5,800 HP type; no English disc string names either
+              44: "Nyx Core", 45: "Axe Man", 51: "Dorothy", 64: "Giga Bite"}
+    # 64 is "Giga Bite": the game's own English text calls the boss Giga Bite ("Defeated Giga Bite.") and the ordinary
+    # fleas, type 18, Mega Bites ("Enter Mega Bite"). _docs/audits/mega-bite-name-w70-2026-12-23.md
     BOSS_ROOMS = {51: {16}}  # type -> the only rooms where it is a boss (see the docstring)
     STALKER_MIN = 4000      # type 33 is also every ordinary lioness, 800 to 2,300
 
@@ -2382,6 +2576,17 @@ class Recorder:
     LIMIT = 400 * 1024 * 1024       # stop a file that has somehow grown past this
     # 12/10: File 2 figure-light blocks (address, length), concatenated in "light"; peek_figure_light.READS lie inside
     FIGURE_LIGHT = ((0x284820, 0x160), (0x285460, 0x20), (0x3134AC, 0x20))
+    # 12/22 (result-points-check): the results screen's scoring inputs, raw, concatenated in "score" in this order
+    # (the same blocks as _scripts/check_result_points.py BLOCKS, which decodes them; changing this list means a new
+    # row key, so old rows still decode). File 2: run score .. rank 0x38add4, N / K 0x490100, the N ids 0x491160,
+    # mode byte / play time / done / difficulty / mode bits 0x4912a0, x0.1 0x3137ab / scenario / online 0x3137d2 /
+    # HDD flag 0x313867 (network rank thresholds) in 0x3137a0, party / resume flag 0x308092 / net divisor 0x308095
+    # in 0x308070, Pts totals 0x311d30 and the two per-mode records. File 1: score block 0x389654, N 0x48aea0,
+    # mode byte / play time 0x48bf60, scenario / HDD flag 0x306647 in 0x3065a0. Addresses: DISC, commit 8f100aa2.
+    SCORE = {2: ((0x38ADD4, 0x54), (0x490100, 0x10), (0x491160, 0x18), (0x4912A0, 0xD0), (0x3137A0, 0xD0),
+                 (0x308070, 0x30), (0x311D30, 0x08), (0x311D30 + 0xE0, 0x08), (0x311D30 + 0x964 + 0xE0, 0x08)),
+             1: ((0x389654, 0x54), (0x48AEA0, 0x10), (0x48BF60, 0xD0), (0x3065A0, 0xB0))}
+    WALL = 1.0                      # 12/22: at most this many seconds between lines while play time stands still
 
     def __init__(self, ram: Ram, on: bool = True):
         self.ram, self.on = ram, on and not getattr(sys, "frozen", False)
@@ -2390,6 +2595,7 @@ class Recorder:
         self.last = -999
         self.hot = -999
         self.hp = {}
+        self.wall = 0.0
 
     @staticmethod
     def _pack(b: bytes | None) -> str | None:
@@ -2413,11 +2619,14 @@ class Recorder:
         hp = {p.get("slot"): p.get("HP") for p in players}
         if hp != self.hp:
             self.hp, self.hot = hp, frames
-        if frames - self.last < 30 and frames - self.hot > 90:
+        # 12/22: a wall-clock gate beside the play-time one. Play time stops when the run ends (mode byte 12), so
+        # the results screen, where the score is written, got no lines at all; now it gets one a second
+        now = time.time()
+        if frames - self.last < 30 and frames - self.hot > 90 and now - self.wall < self.WALL:
             return
         if self.path.exists() and self.path.stat().st_size > self.LIMIT:
             return
-        self.last = frames
+        self.last, self.wall = frames, now
         count = self.ram.u8(L["count"]) or 0
         row = {"t": round(time.time(), 2), "frames": frames, "scenario": game.get("scenario"),
                "difficulty": game.get("difficulty"), "file": game.get("currentFile"),
@@ -2444,6 +2653,10 @@ class Recorder:
         gb = EnemyGates.GROUP_BITS.get(game.get("currentFile"))
         if gb:
             row["egroups"] = self._pack(self.ram.read(gb, 32))
+        # 12/22: the scoring blocks (SCORE), only when every block reads, so a zero is never a guess
+        sb = [self.ram.read(a, n) for a, n in self.SCORE.get(game.get("currentFile"), ())]
+        if sb and all(sb):
+            row["score"] = self._pack(b"".join(sb))
         if game.get("currentFile") == 2:
             base, n, size = VirusEstimator.POOL
             row["pool"] = self._pack(self.ram.read(base, n * size))
@@ -2902,7 +3115,7 @@ class RecReplay:
                 "players": players, "items": [], "roomItems": [], "doors": r.get("doors"), "bossDoor": r.get("bossDoor"),
                 "camera": r.get("camera"),
                 "roomStates": r.get("roomStates"),     # 12/03 (RoomStates); older recordings have none
-                "enemies": [dict(slot=s, nameID=n, HP=hp, maxHP=cls._max_hp(roster, s, hp), roomID=room)
+                "enemies": [dict(slot=s, nameID=n, name=enemy_names().get(n, ""), HP=hp, maxHP=cls._max_hp(roster, s, hp), roomID=room)
                             for s, n, hp, room in r.get("enemies") or []]}
         EnemyPositions.apply(snap, roster, None, file)
         ents = r.get("entities")
@@ -3432,20 +3645,48 @@ class CastSettings:
             return round(min(hi, max(lo, f)), 2) if k == "zoom" else int(min(hi, max(lo, f)))
         return v if v in ok else None
 
+    @staticmethod
+    def name(slot: str) -> str:
+        return "".join(c for c in (slot or "").lower() if c.isalnum() or c in "-_")[:24]
+
+    def _save(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps({"slots": self.slots}, indent=1), encoding="utf-8")
+        except OSError:
+            pass                                     # held in memory for this run regardless
+
     def set(self, slot: str, q: dict) -> dict:
-        slot = "".join(c for c in slot.lower() if c.isalnum() or c in "-_")[:24] or "map"
+        slot = self.name(slot) or "map"
         with self.lock:
             cur = self.slots.setdefault(slot, {})
             for k, v in q.items():
                 c = self._clean(k, v)
                 if c is not None:
                     cur[k] = c
-            try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.path.write_text(json.dumps({"slots": self.slots}, indent=1), encoding="utf-8")
-            except OSError:
-                pass                                 # held in memory for this run regardless
+            self._save()
             return dict(cur)
+
+    # guide v15.94 (12/21): the panel removes and renames slots. "map" is the default address
+    # (the stream layout's, the HELP's), so it is never removed or renamed.
+    def remove(self, slot: str) -> bool:
+        slot = self.name(slot)
+        with self.lock:
+            if slot == "map" or slot not in self.slots:
+                return False
+            del self.slots[slot]
+            self.seen = {k: t for k, t in self.seen.items() if k[0] != slot}
+            self._save()
+            return True
+
+    def rename(self, slot: str, to: str) -> bool:
+        slot, to = self.name(slot), self.name(to)
+        with self.lock:
+            if "map" in (slot, to) or not to or slot not in self.slots or to in self.slots:
+                return False
+            self.slots = {(to if k == slot else k): v for k, v in self.slots.items()}   # keeps the order
+            self._save()
+            return True
 
     def seen_by(self, slot: str, who: str):
         with self.lock:
@@ -3458,7 +3699,8 @@ class CastSettings:
             watching = {}
             for slot, _ in live:
                 watching[slot] = watching.get(slot, 0) + 1
-            return {"slots": {k: dict(v) for k, v in self.slots.items()}, "watching": watching}
+            return {"slots": {k: dict(v) for k, v in self.slots.items()}, "watching": watching,
+                    "ops": ["set", "remove", "rename"]}   # what this bridge can do to a slot (v15.94's panel asks)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -3529,7 +3771,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # the stream overlay is opened from disk (file://) and
                     # reads this cross-origin; without the header it gets nothing
                     extra={"Access-Control-Allow-Origin": "*"})
-            if path in ("/cast.json", "/cast/set"):
+            if path in ("/cast.json", "/cast/set", "/cast/remove", "/cast/rename"):
                 return self._cast(path)
             if path == "/overlay":
                 return self._team_overlay()
@@ -3576,17 +3818,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _cast(self, path: str):
         """/cast.json: every slot's settings and how many overlays watch each.
         ?slot=NAME&who=ID marks an overlay page as watching (it asks about once a second).
-        /cast/set?slot=NAME&view=3d&...: the guide's STREAM panel changes a slot."""
+        /cast/set?slot=NAME&view=3d&...: the guide's STREAM panel changes a slot.
+        /cast/remove?slot=NAME and /cast/rename?slot=NAME&to=NEW (12/21): it removes or renames one;
+        "ok" in the answer says whether it took (never "map", never onto a name in use)."""
         from urllib.parse import parse_qs
         q = {k: v[-1] for k, v in parse_qs(self.path.split("?", 1)[1]).items()} if "?" in self.path else {}
         if Handler.cast is None:
             Handler.cast = CastSettings(data_dir() / "cast.json")
         C = Handler.cast
+        done = None
         if path == "/cast/set":
             C.set(q.pop("slot", "map"), q)
+        elif path == "/cast/remove":
+            done = C.remove(q.get("slot", ""))
+        elif path == "/cast/rename":
+            done = C.rename(q.get("slot", ""), q.get("to", ""))
         elif q.get("slot") and q.get("who"):
             C.seen_by(q["slot"], q["who"][:32])
-        self._send(json.dumps(C.snapshot()).encode("utf-8"), "application/json; charset=utf-8")
+        out = C.snapshot()
+        if done is not None:
+            out["ok"] = done
+        self._send(json.dumps(out).encode("utf-8"), "application/json; charset=utf-8")
 
     def _team_overlay(self):
         """The team overlay, newest copy, at /overlay (12/13). Re-resolved per load, like the guide,

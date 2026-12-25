@@ -99,11 +99,14 @@ def scale_of(cid, v):
     return round(v * 4 * 360 / 65536, 3)
 
 
-def scenario(sc, event=False, ids=None):
+def scenario(sc, event=False, ids=None, models_from=None):
     """event=True (12/19, cutscene audit row 14): the scenario's event-effect bank, DEF##.NBD + defdat##.bin, the bank the
     cutscenes' ev3 keys spawn from (every id they use is there, DISC); same format. Written to effects/event/<sc>.json
-    with `ids` (default: every id the bank holds)."""
-    nbd = disc.read(sc, f'{"DEF" if event else "EF"}{sc[1:]}.NBD')
+    with `ids` (default: every id the bank holds). models_from (12/23, off by default): read the models from that
+    scenario's bank instead (Hellfire 002 has defdat02.bin and no DEF02.NBD; DEF01.NBD holds a root for every id its
+    scenes call, but whether the game loads it there is not traced: File 1 0x1d4480 builds def%02d of the scenario and
+    the retail path 0x1d1310 / 0x1d0960 is unread)."""
+    nbd = disc.read(models_from or sc, f'{"DEF" if event else "EF"}{(models_from or sc)[1:]}.NBD')
     dat = disc.read(sc, f'{"defdat" if event else "efdata"}{sc[1:]}.bin')
     model = em.parse(nbd)
     fo = forest(nbd)

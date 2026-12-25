@@ -25,6 +25,7 @@ it as unconfirmed. The tally lives in _docs/bridge-standalone-plan.md.
 """
 from __future__ import annotations
 
+import os
 import struct
 
 # Two bytes that tell the discs apart: the 'S' of each executable's boot string.
@@ -184,6 +185,21 @@ def _f(v: float | None):
 EMPTY_ITEM = {"id": -1, "type": 0, "count": 0, "pick": 0, "present": 0}
 
 
+def is_item(it: dict) -> bool:
+    """12/22: a pickup record that holds an item. Not a type test: the Handgun is item type 0. A type-0 record
+    is an item when someone holds it, the game has a world object for it, or it has rounds (a dead record's
+    0xFFFF does not count). Left out: a never-used record (all zero) and an empty pool roll (type 0, count 0,
+    the disc pools' "Handgun 0" entry), read 12/22 on a harness boot. An emptied Handgun on the floor of a room not loaded
+    (count 0, no object) looks the same as an empty roll and is left out too; in the loaded room it has an object.
+    The Lua prelude in bridge.py applies the same test to the DLL's rows."""
+    return bool((it.get("type") or 0) > 0 or (it.get("pick") or 0) > 0 or it.get("present")
+                or 0 < (it.get("count") or 0) < 0xFFFF)
+
+
+# OUTBREAK_ITEM_NUM16=1: read an item's spawn number as the 16 bits the game keeps. Off by default (12/23).
+ITEM_NUM16 = os.environ.get("OUTBREAK_ITEM_NUM16") == "1"
+
+
 class GameReader:
     """Same interface as the bridge's `Vm`: init() and snap()."""
 
@@ -217,8 +233,8 @@ class GameReader:
         items = self._pickups(L)
         out["players"] = self._players(file, L, items)
         out["roomItems"] = self._room_items(L, items)
-        out["items"] = [dict(it) for it in items
-                        if (it["number"] or 0) > 0 and (it["type"] or 0) > 0]
+        out["items"] = [dict(it) for it in items                   # 12/22: is_item, so a Handgun (type 0) is followed
+                        if (it["number"] or 0) > 0 and is_item(it)]
         out["enemies"] = self._enemies(L)
         out["doors"] = [{"id": i + 1, "HP": _u("<H", self.ram.read(hp, 2)), "flag": _u("<H", self.ram.read(fl, 2))}
                         for i, (hp, fl) in enumerate(DOORS.get(file, []))]
@@ -265,12 +281,21 @@ class GameReader:
         out = []
         for i in range(PICKUPS):
             o = i * PICKUP_SIZE
+            room = _u("<B", b, o + 1)
+            # 12/23: the game keeps this number in 16 bits (stored with sh: 2.DAT 0x565954, GAME.BIN 0x5617a4; looked up
+            # with lhu: 0x566774, 0x562544). ITEM_NUM16 reads all of it, so points 255-274 arrive as 256-275.
+            num = _u("<H", b, o + 4) if ITEM_NUM16 else _u("<B", b, o + 4)
             out.append({
                 "slot": i + 1, "id": i + 1,
-                "number": _u("<B", b, o + 4), "type": _u("<H", b, o + 6),
+                # 12/22: the spawn point is filed in one byte as (point + 1) & 0xFF, so End of the Road's point 255
+                # (the Elevated highway's first) reads 0. A 0 under a room is that point, sent as 256; a 0 with no room
+                # is a starting item never put down (no point). Points 256-274 still arrive as 1-19: the guide's
+                # liveItemWrap moves those up by 256 by room. HARNESS 12/22: record 126, Survival Knife, room 63,
+                # byte 0 = point 255 (its pool: Survival Knife); record 127, Shotgun 7, byte 1 = point 256.
+                "number": num or (256 if room and not ITEM_NUM16 else 0), "type": _u("<H", b, o + 6),
                 "count": _u("<H", b, o + 36), "pick": _u("<H", b, o + 40),
                 "present": _u("<I", b, o + 32), "mix": _u("<B", b, o + 27),
-                "roomid": _u("<B", b, o + 1),
+                "roomid": room,
             })
         return out
 
@@ -381,7 +406,16 @@ class GameReader:
             if not idx or en != 0xFFFF or idx > len(items):
                 continue
             it = items[idx - 1]
-            if it["count"] == 0xFFFF or it["mix"] == 0x20 or not (it["type"] or 0) > 0:
+            if it["count"] == 0xFFFF or it["mix"] == 0x20:
+                continue
+            # 12/22: emptiness is not a type test. The Handgun is item type 0, and `type > 0` (carried over from the
+            # bridge's 08/30 Lua prelude, no reason written down) hid every Handgun on the floor. Read 12/22 (a harness boot of an EotR mod build,
+            # VH, read-only): every enabled slot with type 0 was a real Handgun (count 15, a live `present` object); the
+            # type-0 records that are not items (an empty pool roll: type 0, count 0; a never-used record: all zero)
+            # only sat in slots whose enable word is not 0xFFFF, already skipped above. What stays out here is a record
+            # that is not an item (is_item: no type, holder, world object or rounds), so an emptied Handgun on the
+            # floor (count 0, an object) still shows.
+            if not is_item(it):
                 continue
             row = self._item(items, idx)
             row["slot"] = j + 1

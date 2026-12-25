@@ -152,6 +152,9 @@ PICK = re.compile(r'(pc_\d+|pl\d\d_((pc|sm)_\d+|tbl)|e\d\d_(\d+|tbl)|ep\d\d_tbl|
 # Evidence: in the 11/20 recordings every player motion id below 100 has an epTT block of the same length,
 # and runs while an enemy of type TT is on its matching attack id (zombie 403 <-> player 11/54/61 every
 # sample). See _reference/motion-lab/motion-lab.md.
+SP = re.compile(r'sp_\d+\.bin$', re.I)
+# sp_NNN (added 12/23, --sp): File 2's base survivor set for scenario NNN, what pc_000 is on File 1 (loader 0x1D88C0,
+# _docs/audits/survivor-motion-banks-2026-12-23.md). Kept out of all/, which other builders read whole.
 # rnSS_tbl (added 11/21, Motion Lab v1.4): the NPC motions of scenario SS (see extract_npc_sets.py).
 
 
@@ -159,10 +162,10 @@ def group_of(name):
     """pc (shared survivor motions), pl00 .. pl07 (one survivor's own), e00 .. e65 (an enemy type),
     ep00 .. ep64 (a survivor held by enemy type NN), rn00 .. rn41 (scenario NN's NPCs)."""
     n = name.lower()
-    return 'pc' if n.startswith('pc_') else n[:4] if n.startswith(('pl', 'ep', 'rn')) else n[:3]
+    return n[:2] if n.startswith(('pc_', 'sp_')) else n[:4] if n.startswith(('pl', 'ep', 'rn')) else n[:3]
 
 
-def main_all():
+def main_all(pick=PICK, out=ALL):
     """Every motion file on both discs -> motions/all/<group>.json, each distinct block stored once.
 
     {group, files: {"<disc>:<file>": {stride, cats: [count per category], slots: [[cat, slot, block], ...]}},
@@ -171,14 +174,14 @@ def main_all():
     and cat 0 always has that many slots. Motion id = 100 * cat + slot // stride, part = slot % stride.
     Blocks are shared across files and discs when every track is identical; 103,801 survivor
     blocks on the two discs come down to 1,727."""
-    ALL.mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     groups = {}
     for disc, iso_path in ISOS:
         with Iso(str(iso_path)) as iso:
             f = iso.opener('NETBIO00.DAT')
             top = {n: (o, s) for n, o, s in parse_afs(f, 0)}
             for fn, o, s in parse_afs(f, top['romdata.afs'][0]):
-                if not PICK.match(fn):
+                if not pick.match(fn):
                     continue
                 f.seek(o); d = f.read(s)
                 g = groups.setdefault(group_of(fn), {'files': {}, 'blocks': [], 'seen': {}})
@@ -200,7 +203,7 @@ def main_all():
     for name, g in sorted(groups.items()):
         doc = {'group': name, 'source': 'NETBIO00.DAT > romdata.afs, both discs (key "<disc>:<file>")',
                'files': g['files'], 'blocks': g['blocks']}
-        p = ALL / f'{name}.json'
+        p = out / f'{name}.json'
         p.write_text(json.dumps(doc, separators=(',', ':')), encoding='utf-8', newline='\n')
         tot += p.stat().st_size
         print(f'{name:<5} {len(g["files"]):>3} files {sum(len(x["slots"]) for x in g["files"].values()):>6} blocks '
@@ -208,5 +211,27 @@ def main_all():
     print(f'{tot // 1000000} MB in {len(groups)} groups; 0x8013 lead pairs seen: {sorted(LEADS)}')
 
 
+def main_sp():
+    """--sp: File 2's sp_NNN files -> motions/sp.json. Nearly every block is one all/pc.json already holds, so a slot
+    whose block is there is written as -(pc block + 1), and only the new blocks are stored. Needs --all first."""
+    main_all(SP, OUT)
+    p = OUT / 'sp.json'
+    d, pc = (json.loads(x.read_text(encoding='utf-8')) for x in (p, ALL / 'pc.json'))
+    at = {json.dumps(b): i for i, b in enumerate(pc['blocks'])}
+    new, to = [], {}
+    for i, b in enumerate(d['blocks']):
+        k = at.get(json.dumps(b))
+        if k is None:
+            to[i] = len(new); new.append(b)
+        else:
+            to[i] = -(k + 1)
+    for f in d['files'].values():
+        f['slots'] = [[c, s, to[b]] for c, s, b in f['slots']]
+    d.update(source="NETBIO00.DAT > romdata.afs, File 2; a slot's block -(n+1) is block n of all/pc.json",
+             pc_blocks=len(pc['blocks']), blocks=new)
+    p.write_text(json.dumps(d, separators=(',', ':')), encoding='utf-8', newline='\n')
+    print(f'sp.json: {len(new)} blocks of its own, {p.stat().st_size // 1000} KB')
+
+
 if __name__ == '__main__':
-    main_all() if '--all' in sys.argv else main()
+    main_sp() if '--sp' in sys.argv else main_all() if '--all' in sys.argv else main()

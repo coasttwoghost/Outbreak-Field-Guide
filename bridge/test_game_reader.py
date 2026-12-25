@@ -198,6 +198,34 @@ def selftest() -> int:
     slot = ptr + 0x40 - 192 * 32 // 2 + 4 * 192          # room slot 5
     r.put(slot, "<B", 3)
     r.put(slot + 10, "<H", 0xFFFF)
+    # 12/22: a Handgun on the floor is type 0 (pickup #9, 15 rounds, a world object) and must show;
+    # a blank record (pickup #10, all zero) in an enabled slot must not
+    hg = L["pickups"] + 8 * 60
+    r.put(hg + 1, "<B", 11)
+    r.put(hg + 4, "<B", 2)
+    r.put(hg + 36, "<H", 15)
+    r.put(hg + 32, "<I", 0x3BA040)
+    r.put(slot + 192, "<B", 9)                           # room slot 6
+    r.put(slot + 192 + 10, "<H", 0xFFFF)
+    r.put(slot + 2 * 192, "<B", 10)                      # room slot 7
+    r.put(slot + 2 * 192 + 10, "<H", 0xFFFF)
+    # a Handgun in hand, emptied: pickup #11, type 0, count 0, held by seat 2 (pick 2), inventory slot 2
+    hh = L["pickups"] + 10 * 60
+    r.put(hh + 1, "<B", 11)
+    r.put(hh + 4, "<B", 3)
+    r.put(hh + 40, "<H", 2)
+    r.put(base + P["inventory"] + 1, "<B", 11)
+    # point 255, filed as byte 0 under room 63 (pickup #12, Survival Knife): kept, as number 256. A starting item
+    # never put down (pickup #13, byte 0, no room, held by seat 2) stays out of items[], as before
+    p255 = L["pickups"] + 11 * 60
+    r.put(p255 + 4, "<H", 256)                           # 16 bits in the game: the low byte reads 0
+    r.put(p255 + 1, "<B", 63)
+    r.put(p255 + 6, "<H", 100)
+    r.put(p255 + 36, "<H", 1)
+    st = L["pickups"] + 12 * 60
+    r.put(st + 6, "<H", 210)
+    r.put(st + 36, "<H", 7)
+    r.put(st + 40, "<H", 2)
     row = L["roster"] + 0x60                             # roster slot 2
     r.put(row + 2, "<B", 33)
     r.put(row + 0x1C, "<H", 900)
@@ -212,16 +240,32 @@ def selftest() -> int:
         (g["puzzlerandom"], 1), (len(s["players"]), 1), (p["slot"], 2), (p["HP"], 1500),
         (p["type"], "Alyssa"), (round(p["virus"], 3), 25.0), (p["positionX"], 1234.5),
         (p["roomID"], 11), (p["status"], "OK"), (p["inventory"][0]["type"], 316),
-        (p["inventory"][1]["id"], -1), (len(s["items"]), 1), (s["items"][0]["roomid"], 11),
-        (len(s["roomItems"]), 1), (s["roomItems"][0]["slot"], 5),
-        (s["roomItems"][0]["id"], 3), (len(s["enemies"]), 1), (s["enemies"][0]["slot"], 2),
+        (p["inventory"][1]["id"], 11), (p["inventory"][1]["type"], 0), (p["inventory"][2]["id"], -1),
+        (len(s["items"]), 4), (s["items"][0]["roomid"], 11), ([i["id"] for i in s["items"]], [3, 9, 11, 12]),
+        (s["items"][3]["number"], 256), (s["items"][3]["roomid"], 63),
+        (len(s["roomItems"]), 2), (s["roomItems"][0]["slot"], 5),
+        (s["roomItems"][0]["id"], 3), (s["roomItems"][1]["slot"], 6), (s["roomItems"][1]["id"], 9),
+        (s["roomItems"][1]["type"], 0), (s["roomItems"][1]["count"], 15), (len(s["enemies"]), 1), (s["enemies"][0]["slot"], 2),
         (s["enemies"][0]["name"], "Stalker"), (s["enemies"][0]["roomID"], 7),
     ]
     bad = [(i, got, exp) for i, (got, exp) in enumerate(want) if got != exp]
+    # OUTBREAK_ITEM_NUM16: the whole 16-bit number, and no guess for a 0
+    was, game_reader.ITEM_NUM16 = game_reader.ITEM_NUM16, True
+    r.put(p255 + 4, "<H", 256)
+    r.put(st + 4, "<H", 0)
+    n16 = {i["id"]: i["number"] for i in game_reader.GameReader(r)._pickups(L)}
+    r.put(p255 + 4, "<H", 260)
+    n16b = {i["id"]: i["number"] for i in game_reader.GameReader(r)._pickups(L)}
+    game_reader.ITEM_NUM16 = False
+    n8 = {i["id"]: i["number"] for i in game_reader.GameReader(r)._pickups(L)}
+    game_reader.ITEM_NUM16 = was
+    got16 = (n16[12], n16[13], n16b[12], n8[12], [n16[i] == n8[i] for i in (3, 9, 11)])
+    if got16 != (256, 0, 260, 4, [True] * 3):
+        bad.append(("16-bit number", got16, None))
     r.put(0x23DFD3, "<B", 0)
     if game_reader.GameReader(r).snap()["state"] != "not-outbreak":
         bad.append(("not-outbreak", None, None))
-    print(f"  selftest: {len(want) + 1 - len(bad)}/{len(want) + 1} {'ok' if not bad else bad}")
+    print(f"  selftest: {len(want) + 2 - len(bad)}/{len(want) + 2} {'ok' if not bad else bad}")
     return 1 if bad else 0
 
 

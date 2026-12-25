@@ -277,12 +277,48 @@ def unlit_meshes(stem):
     return out
 
 
+def additive_meshes(stem):
+    """v3.0 (guide v15.98): {(set, mesh)} the game ADDS to the picture: draw-state word 12 = 1. DISC (File 2): the mesh
+    block's w11 | w12 << 4 is kept on the draw record (0x1d9a84) and 0.DAT 0x347ce0 sends it to render state 0x5e; the
+    ALPHA writer 0x197a10 makes 0x32 the GS ALPHA 0x44 (Cs As + Cd (1 - As)) and 0x12 the additive 0x48 (Cs As + Cd).
+    Group field 4 (blend) is 2 for these."""
+    unlit_meshes(stem)   # loads _DS
+    return {(si, m) for si, st in enumerate(_DS.get(stem) or []) for key, ms in st.items()
+            if key != 'none' and int(key.split(',')[11]) == 1 for m in ms}
+
+
 _ANIM = None
 ANIM_CH = {'alpha': 'a', 'red': 'r', 'green': 'g', 'blue': 'b', 'uv_offset_u': 'u', 'uv_offset_v': 'v',
            'uv_scale_u': 'su', 'uv_scale_v': 'sv', 'uv_rotate': 'ur'}
 
+COL_CH = ('alpha', 'red', 'green', 'blue')   # v2.9: the static tracks carried (room_anim)
 XF_CH = {'scale_x': 'sx', 'scale_y': 'sy', 'scale_z': 'sz', 'rot_x': 'rx', 'rot_y': 'ry', 'rot_z': 'rz',
          'pos_x': 'px', 'pos_y': 'py', 'pos_z': 'pz'}
+
+
+def _packed(t):
+    """v2.9: the draw (0.DAT 0x345ac0 @0x345ca8..0x345e14, DISC) turns alpha, R, G, B into int(v * 255) with no clamp
+    and packs them A << 24 | R << 16 | G << 8 | B, so a value over 1.0 spills its high bits into the next byte up
+    (Wild Things' colour scale 8.0: R G B 2040 -> bytes 255, 255, 248). Where every colour/alpha value is a constant
+    and one is out of 0..1, the pack carries the bytes the game ends up with; animated values are only clamped."""
+    ch = {q[0]: q for q in t if q[0] in 'argb'}
+    out = any(not 0 <= k[1] <= 1 for q in ch.values() for k in q[2])
+    if not out:
+        return
+    if all(q[1] == 0 and len(q[2]) == 1 for q in ch.values()):
+        v = {c: ch[c][2][0][1] if c in ch else 1.0 for c in 'argb'}
+        w = 0
+        for c, sh in (('a', 24), ('r', 16), ('g', 8), ('b', 0)):
+            w |= (int(v[c] * 255) << sh) & 0xffffffff
+        for c, sh in (('a', 24), ('r', 16), ('g', 8), ('b', 0)):
+            byte = (w >> sh) & 0xff
+            if c in ch:
+                ch[c][2] = [[0, round(byte / 255, 4)]]
+            elif byte != 255:
+                t.append([c, 0, [[0, round(byte / 255, 4)]]])
+    else:
+        for q in ch.values():
+            q[2] = [[k[0], min(1.0, max(0.0, k[1]))] for k in q[2]]
 
 
 def room_anim(sc, stem):
@@ -304,6 +340,28 @@ def room_anim(sc, stem):
         a = {}
         t = [[ANIM_CH[x['channel']], x['loop_ticks'], [[k[0], round(k[1], 4)] for k in x['keys']]]
              for x in e.get('tracks') or [] if x.get('animated') and x['channel'] in ANIM_CH]
+        # v2.9 (12/22; 2.DAT update 0x546a70 @0x546c1c, tracks 0x563d20 table 0x751430, DISC): every frame the game
+        # starts alpha and R G B at 1.0, applies the tracks, then multiplies alpha by the record's +0x20 and R G B by
+        # +0x24. So a one-key (static) alpha or colour track is a constant the game applies, and the scales apply to
+        # every record: carried as one-key tracks [ch, 0, [[0, v]]] (the guide's anTrack reads one key as a constant),
+        # the scales folded into the keys. Before v2.9 only animated tracks were carried (2,072 static colour/alpha
+        # tracks != 1.0 dropped, e.g. BFP's eye record alpha 0.0). Not for Desperate Times' gas records: the guide
+        # applies their static alpha 0.784 itself (v15.68, glAn), so carrying it would apply it twice.
+        gas = sc == '015' and 'r015_702.sld' in ((e.get('set1_mesh') or {}).get('textures') or [])
+        if not gas:
+            t += [[ANIM_CH[x['channel']], 0, [[0, round(x['keys'][0][1], 4)]]]
+                  for x in e.get('tracks') or [] if not x.get('animated') and x['keys'] and x['channel'] in COL_CH
+                  and abs(x['keys'][0][1] - 1.0) > 1e-6]
+        for ch, sk in (('a', 'alpha_scale'), ('r', 'colour_scale'), ('g', 'colour_scale'), ('b', 'colour_scale')):
+            k = e.get(sk)
+            if k is None:
+                continue
+            tr = next((q for q in t if q[0] == ch), None)
+            if tr is None:
+                t.append([ch, 0, [[0, round(k, 4)]]])
+            else:
+                tr[2] = [[q[0], round(q[1] * k, 4) + 0.0] for q in tr[2]]
+        _packed(t)
         if t:
             a['t'] = t
         x = [[XF_CH[k['channel']], k['loop_ticks'], [[q[0], round(q[1], 4)] for q in k['keys']]]
@@ -457,6 +515,7 @@ def room_models(scs):
             pos, uv, col, groups, texi = [], [], [], defaultdict(list), {}
             rr = ((ro['scenarios'].get(sc) or {}).get('rooms') or {}).get(stem[4:8]) or {}
             unlit = unlit_meshes(stem)
+            adds = additive_meshes(stem)
             nofog = fogless_meshes(stem)
             hideable = {k for ks in cam_masks(stem).values() for k in ks}
             anim = room_anim(sc, stem)
@@ -512,7 +571,7 @@ def room_models(scs):
                             mat = erm.material_of(me, si)
                             tex = erm.texture_name(r, st, mat, sld)
                             glow = mat is not None and mat < len(st['materials']) and st['materials'][mat]['kind'] == 18
-                            mg[(tex or '', glow, see_through(me), (si_, mi) not in unlit, (si_, mi) in nofog)] += [a, b, c]
+                            mg[(tex or '', glow, (2 if (si_, mi) in adds else see_through(me)), (si_, mi) not in unlit, (si_, mi) in nofog)] += [a, b, c]
                         movers.append(dict(mvk[mi], slot=mi, pr=[round(x, 6) for x in par], r=[round(x, 6) for x in nd['r']],
                                            s=[round(x, 6) for x in nd['s']], t=[round(x / Q, 3) for x in T], pos=mp, uv=mu, col=mc, g=mg))
                         continue
@@ -532,9 +591,9 @@ def room_models(scs):
                         hm = mi if si_ == 0 and mi in hideable else -1   # v2.1: a mesh some camera hides keeps its own group
                         # v2.1: a see-through mesh keeps its own groups, in the disc's mesh order (dicts keep insertion
                         # order), so the guide's see-through pass draws them in the game's order (fidelity-gaps.md #8)
-                        so = (si_, mi) if see_through(me) else None
+                        so = (si_, mi) if see_through(me) or (si_, mi) in adds else None
                         an = mi if si_ == 1 and mi in anim else -1   # v2.3: an animated set-1 mesh keeps its own group
-                        groups[(tex or '', glow, see_through(me), (si_, mi) not in unlit, pf, (si_, mi) in nofog, hm, so, an)] += [base + a, base + b, base + c]
+                        groups[(tex or '', glow, (2 if (si_, mi) in adds else see_through(me)), (si_, mi) not in unlit, pf, (si_, mi) in nofog, hm, so, an)] += [base + a, base + b, base + c]
             for tex, *_ in list(groups) + [kk for m_ in movers for kk in m_['g']]:
                 if tex and tex not in texi:
                     png = out / 't' / (re.sub(r'[^A-Za-z0-9_.-]', '_', tex) + '.png')
@@ -557,9 +616,9 @@ def room_models(scs):
                 n_ = len(m_['pos']) // 3
                 mv.append({k: m_[k] for k in m_ if k not in ('pos', 'uv', 'col', 'g')} | dict(
                     nv=n_, pos=b64('<%df', m_['pos']), uv=b64('<%df', m_['uv']), col=base64.b64encode(bytes(m_['col'])).decode(),
-                    groups=[[texi.get(t), b64('<%dH', ix), 1 if g else 0, 1 if b_ else 0, 1 if l_ else 0, 0, 1 if nf else 0] for (t, g, b_, l_, nf), ix in m_['g'].items()]))
-            put(dst, 'rm', stem, dict(nv=nv, pos=b64('<%df', pos), uv=b64('<%df', uv), col=base64.b64encode(bytes(col)).decode(),
-                                      u32=nv >= 65536, groups=[[texi.get(t), b64(fmt, ix), 1 if g else 0, 1 if b_ else 0, 1 if l_ else 0, 1 if pf else 0, 1 if nf else 0, hm, an] for (t, g, b_, l_, pf, nf, hm, _so, an), ix in groups.items()],
+                    groups=[[texi.get(t), b64('<%dH', ix), 1 if g else 0, 2 if b_ == 2 else 1 if b_ else 0, 1 if l_ else 0, 0, 1 if nf else 0] for (t, g, b_, l_, nf), ix in m_['g'].items()]))
+            put(dst, 'rm', stem, dict(bm=1, nv=nv, pos=b64('<%df', pos), uv=b64('<%df', uv), col=base64.b64encode(bytes(col)).decode(),
+                                      u32=nv >= 65536, groups=[[texi.get(t), b64(fmt, ix), 1 if g else 0, 2 if b_ == 2 else 1 if b_ else 0, 1 if l_ else 0, 1 if pf else 0, 1 if nf else 0, hm, an] for (t, g, b_, l_, pf, nf, hm, _so, an), ix in groups.items()],
                                       **({'mv': mv} if mv else {}),
                                       **({'an': {str(k): v for k, v in anim.items()}} if anim else {})))
             n += 1

@@ -35,6 +35,20 @@ LOOP in the list is read from the keys (every track ends on the value it starts 
 header has no loop flag that we know of.
 
     py _scripts/build_motion_lab.py [--ver 1.0]
+    --creature-names-2 off by default, with --creature-names: adds the second pass, extracted_data/motion-names-2.json
+    --creature-names   off by default: the page also names creature motions, from extracted_data/motion-names.json
+                       (extract_creature_motion_names.py). Page only, ./data is untouched, so:
+                       py _scripts/build_motion_lab.py --ver <next> --page-only --creature-names
+                       The page then also names the held-by motions (extracted_data/held-motion-names.json).
+                       Without --page-only the data changes too: a woman's shared motions are read at id + 2000, her own
+                       set, men stop listing those ids, File 2 opens on its sp_NNN files (extract_motions.py --sp), held-by
+                       lists show each sex its half, and NPCs get their base set. See
+                       _docs/audits/survivor-motion-banks-2026-12-23.md. Then run the two follow-up scripts as usual.
+    --phone-embed      off by default (W57): the small lab inside a manual card, in a frame 600 px wide or less, shows the motion's
+                       name, the figure, the play bar, then two tabs: the motion list, or the settings (outfit, face, disc, look).
+                       Page only; wider frames and the full lab keep today's layout. Goes with the manual's --narrow-fix.
+                       py _scripts/build_motion_lab.py --ver <next> --page-only --phone-embed   (add --creature-names for W44)
+    --data DIR         write the data folder somewhere else (tests); the page goes beside it
 """
 import os
 import base64, json, re, sys, time   # time: build stamp on the page's data URLs (cache)
@@ -43,11 +57,16 @@ from pathlib import Path
 ROOT = Path(os.environ.get('OB_ROOT') or Path(__file__).resolve().parent.parent)   # OB_ROOT: the bridge's 3D-pack workspace (pack3d.py)
 XD = ROOT / 'extracted_data'
 LAB = ROOT / '_reference' / 'motion-lab'
-DATA = LAB / 'data'
+DATA = Path(sys.argv[sys.argv.index('--data') + 1]).resolve() if '--data' in sys.argv else LAB / 'data'
+NAMED = '--creature-names' in sys.argv
 VER = sys.argv[sys.argv.index('--ver') + 1] if '--ver' in sys.argv else '1.0'
 
 SURVIVORS = ['Kevin', 'Mark', 'Jim', 'George', 'David', 'Alyssa', 'Yoko', 'Cindy']   # P00 .. P07
 PART_NAMES = {'survivor': ['LEGS', 'BODY', 'FACE', 'L HAND', 'R HAND']}   # bone groups 0-4, editorial labels
+WOMEN = {5, 6, 7}                           # Alyssa, Yoko, Cindy: the game's own flag, survivor +0xBB1
+# NPC ids with the female flag, NPC master table +2 (File 2 0x724140, File 1 0x6E2490, 20 bytes a row; File 1 lacks 116-118)
+WOMEN_NPC = {*range(52, 60), 86, 88, 90, 116, 117, 118, 127, 128, 129, 136, 138, 205, 206, 207, 208}
+SP_FIRST = ['006', '010', '015', '026', '040']   # File 2's five story scenarios come first among the sp_NNN files
 PART_NAMES['npc'] = PART_NAMES['survivor']   # the NPC models carry the survivor skeleton (36 bones)
 EXTRA = XD / 'models' / 'extra'            # extract_models.py --npc (git-ignored)
 LEVELS = {'001': 'Outbreak', '002': 'Hellfire', '028': 'The Hive', '035': 'Below Freezing Point',
@@ -76,6 +95,10 @@ SCENES = LAB / 'scenes'
 def mdir(mk):
     """Folder holding model mk: models/all (survivors, creatures) or models/extra (NPCs)."""
     return XD / 'models' / ('extra' if mk.startswith('n') else 'all')
+
+
+def shown(p):
+    return p.relative_to(ROOT) if p.is_relative_to(ROOT) else p
 
 
 def load(p):
@@ -129,6 +152,10 @@ def creature_names():
 def main():
     mindex = load(XD / 'models' / 'all' / 'index.json')
     groups = {p.stem: load(p) for p in sorted((XD / 'motions' / 'all').glob('*.json'))}
+    if NAMED:
+        sp_ = load(XD / 'motions' / 'sp.json')
+        assert sp_['pc_blocks'] == len(groups['pc']['blocks']), 'sp.json is out of date: run extract_motions.py --sp'
+        groups['sp'] = sp_
     names = {int(k): v for k, v in load(LAB / 'motion-names.json')['names'].items()}
     costumes = load(XD / 'costumes.json')['by_character']
     cnames = creature_names()
@@ -142,8 +169,9 @@ def main():
     attacks = {int(t): {c['id']: c for c in cs if c['hits'] >= 3 and c['lift'] >= 3}
                for t, cs in (load(ap)['types'].items() if ap.exists() else [])}
 
-    def tag(ml, seen_key, atk=None, extra=None):
-        """m -> [id, versions, name or None, tags]: p = samples seen in play, a = [lift, hits, median
+    def tag(ml, seen_key, atk=None, extra=None, by_len=False):
+        """by_len: go by this list's own lengths, not check_motion_seen.py's match flag (it predates the women's bank).
+        m -> [id, versions, name or None, tags]: p = samples seen in play, a = [lift, hits, median
         HP drop] where the motion runs in the second before a player loses HP far more than usual."""
         s = (seen.get(seen_key) or {}).get('ids', {})
         for m in ml:
@@ -152,7 +180,7 @@ def main():
             # only where the length played matches one of this entry's versions (ids repeat across epTT files)
             # and, for a held motion, only where that creature was in play too (lengths coincide across files)
             # (the list shows a motion's longest part; the game's length is one part's, so test every part block)
-            if hit and hit['match'] and any(abs(hit['len'] - groups[g]['blocks'][b]['frames']) <= 1
+            if hit and (hit['match'] or by_len) and any(abs(hit['len'] - groups[g]['blocks'][b]['frames']) <= 1
                                             for v in m[1] for _, g, b in v[4]) \
                     and (not t.get('vs') or f"{seen_key.split(':')[0]}:{t['vs']}" in seen):
                 t['p'] = hit['n']
@@ -182,8 +210,17 @@ def main():
             t[fk] = len(t)
         return t[fk]
 
-    def motion_list(disc, order):
-        """order: [(group, file key), ...] -> list of motions with versions."""
+    def side(g, mid, woman):
+        """--creature-names: the id motion mid of group g has for a man or a woman, None if it is the other sex's.
+        Shared sets hold the women's version at id + 2000, held-by sets at id + 50 (disc: loaders 0x1D8810 / 0x1D4B90)."""
+        if g in ('pc', 'sp'):
+            return (mid - 2000 if mid >= 2000 else None) if woman else (mid if mid < 2000 else None)
+        if g.startswith('ep'):
+            return mid if (mid >= 50) == woman else None
+        return mid
+
+    def motion_list(disc, order, woman=None, only=None):
+        """order: [(group, file key), ...] -> list of motions with versions. woman None: every id as the file has it."""
         got = {}
         for g, fk in order:
             f = groups[g]['files'][fk]; st = f['stride']
@@ -191,7 +228,11 @@ def main():
             for cat, slot, bi in f['slots']:
                 per.setdefault(100 * cat + slot // st, {})[slot % st] = bi
             for mid, parts in per.items():
-                sig = tuple(sorted((p, g, b) for p, b in parts.items()))
+                if woman is not None:
+                    mid = side(g, mid, woman)
+                    if mid is None or (only and mid not in only):
+                        continue
+                sig = tuple(sorted((p, g, b) if b >= 0 else (p, 'pc', -b - 1) for p, b in parts.items()))
                 e = got.setdefault(mid, {'versions': []})
                 for v in e['versions']:
                     if v['sig'] == sig:
@@ -229,6 +270,10 @@ def main():
             warn.append(f'{fig} on {mkey}: {len(bad)} part blocks run past the skeleton, e.g. {sorted(bad)[:3]}')
         return len(bad)
 
+    def sp_order():
+        ks = sorted(groups['sp']['files'], key=lambda k: (k[5:8] not in SP_FIRST, k))
+        return [('sp', k) for k in ks]
+
     # ── survivors
     for cc, who in enumerate(SURVIVORS):
         fig = {'key': f'p{cc:02d}', 'kind': 'survivor', 'name': who, 'tag': f'P{cc:02d}', 'discs': {}}
@@ -253,10 +298,13 @@ def main():
                     [('pc', k) for k in first(shared, 'pc_000.bin')][:1] + \
                     [(f'pl{cc:02d}', k) for k in first(own, f'pl{cc:02d}_pc_000.bin')][1:] + \
                     [('pc', k) for k in first(shared, 'pc_000.bin')][1:]
-            ml = motion_list(disc, order)
+            woman = cc in WOMEN if NAMED else None
+            if NAMED and disc == '2':      # File 2 loads sp_NNN by scenario where File 1 loads pc_000
+                order[1:1] = sp_order()
+            ml = motion_list(disc, order, woman)
             for m in ml:
                 m.append(names.get(m[0]))
-            tag(ml, f'{disc}:pc:{who}')
+            tag(ml, f'{disc}:pc:{who}', by_len=NAMED)
             # v1.3: held by a creature. epTT_tbl is the survivor's side of type TT's grabs (ids 1-99,
             # the same ids in every file, so each file is its own section; hash id "epTT.id").
             for g in sorted(k for k in groups if re.fullmatch(r'ep\d\d', k)):
@@ -265,10 +313,10 @@ def main():
                     continue
                 tt = int(g[2:])
                 cn = (cnames.get(tt) or {}).get('name') or f'Type {tt}'
-                sub = motion_list(disc, [(g, fks[0])])
+                sub = motion_list(disc, [(g, fks[0])], woman)
                 for m in sub:
                     m.append(None)
-                ml += tag(sub, f'{disc}:pc:{who}', extra={'sec': f'Held by {cn} · EP{tt:02d}', 'h': f'{g}.{{}}', 'vs': f'e{tt:02d}'})
+                ml += tag(sub, f'{disc}:pc:{who}', extra={'sec': f'Held by {cn} · EP{tt:02d}', 'h': f'{g}.{{}}', 'vs': f'e{tt:02d}'}, by_len=NAMED)
             for m in ml:
                 if len(m) > 3 and 'h' in m[3]:
                     m[3]['h'] = m[3]['h'].format(m[0])
@@ -370,6 +418,10 @@ def main():
             ml = motion_list(disc, order) if order else []
             for m in ml:
                 m.append(None)
+            if NAMED:                      # the base set: idle, walk, run and the rest of ids 100-199, from the same banks
+                base = [('sp', f'2:sp_{int(sid):03d}.bin') for sid in e['scen']] if disc == '2' else [('pc', '1:pc_000.bin')]
+                base = motion_list(disc, [b for b in base if b[1] in groups[b[0]]['files']], int(stem[1:]) in WOMEN_NPC, range(100, 200))
+                ml = [m + [names.get(m[0])] for m in base] + ml
             check_parts(f'NPC {stem.upper()}', mk, ml) if ml else None
             names_ = [LEVELS.get(sid, sid) for sid in e['scen']]
             lv += names_
@@ -412,13 +464,13 @@ def main():
     nmot = sum(len(dd['motions']) for f in figures for dd in f['discs'].values())
     nsurv = sum(1 for f in figures if f['kind'] == 'survivor'); nnpc = sum(1 for f in figures if f['kind'] == 'npc')
     ncr = len(figures) - nsurv - nnpc
-    print(f'{out.relative_to(ROOT)}  {nsurv} survivors, {ncr} creature types, {nnpc} NPCs, {len(used_models)} models, '
+    print(f'{shown(out)}  {nsurv} survivors, {ncr} creature types, {nnpc} NPCs, {len(used_models)} models, '
           f'{nmot} motion entries (per disc)  data {size // 1000000} MB')
     for w in warn:
         print('  WARN', w)
     for g_ in gaps:
         print('  GAP ', g_)
-    (LAB / 'build-report.json').write_text(json.dumps({'ver': VER, 'warnings': warn, 'gaps': gaps}, indent=1),
+    (DATA.parent / 'build-report.json').write_text(json.dumps({'ver': VER, 'warnings': warn, 'gaps': gaps}, indent=1),
                                            encoding='utf-8', newline='\n')
 
 
@@ -426,19 +478,146 @@ TEMPLATE = (ROOT / '_scripts' / 'motion_lab_template.html').read_text(encoding='
     if (ROOT / '_scripts' / 'motion_lab_template.html').exists() else ''
 
 
+def with_creature_names(page):
+    """--creature-names: the names go into the page itself, so the full lab and an embedded card both show them."""
+    d = load(XD / 'motion-names.json')
+    held = {k: {ep: {i: [x['name']] + ([1] if x['grade'] == 'inferred' else []) for i, x in v.items()} for ep, v in f.items()}
+            for k, f in load(XD / 'held-motion-names.json')['names'].items()}
+    tab = {'1': {}, '2': {}}            # disc -> figure -> id -> [name, 1 when it is a reading]
+    for t, v in d['types'].items():
+        for mid, r in v['ids'].items():
+            for disc in ('1', '2'):
+                x = r if int(disc) in r.get('applies', ()) else r.get('file1') if disc == '1' else None
+                if x:
+                    tab[disc].setdefault(f'e{int(t):02d}', {})[mid] = [x['name']] + ([1] if x['grade'] == 'inferred' else [])
+
+    if '--creature-names-2' in sys.argv:        # off by default: the second pass goes on top, corrections included
+        for t, v in load(XD / 'motion-names-2.json')['types'].items():
+            for mid, r in v['ids'].items():
+                for disc in map(str, r['applies']):
+                    tab[disc].setdefault(f'e{int(t):02d}', {})[mid] = [r['name']] + ([] if r['grade'] == 'code' else [1])
+
+    def put(a, b):
+        nonlocal page
+        if page.count(a) != 1:
+            raise SystemExit(f'--creature-names: the template changed, {page.count(a)} matches for {a[:60]!r}')
+        page = page.replace(a, b)
+    put("const IDX = window.MLD && MLD.index && MLD.index.v1;\n",
+        "const IDX = window.MLD && MLD.index && MLD.index.v1;\n"
+        "// creature motion names (build_motion_lab.py --creature-names): m[2] the name, m[4] 1 = read from the movement\n"
+        "const CNM = " + json.dumps(tab, ensure_ascii=False, separators=(',', ':')) + ";\n"
+        "if (IDX) for (const f of IDX.figures) if (f.kind === 'creature') for (const d in f.discs) { const n = (CNM[d] || {})[f.key];\n"
+        "  if (n && f.discs[d]) for (const m of f.discs[d].motions) { const x = n[m[0]]; if (x && !m[2]) { m[2] = x[0]; m[4] = x[1]; } } }\n"
+        "// held-by motions (epTT.id): a woman's id is the man's + 50\n"
+        "const HNM = " + json.dumps(held, ensure_ascii=False, separators=(',', ':')) + ";\n"
+        "if (IDX) for (const f of IDX.figures) if (f.kind === 'survivor') for (const d in f.discs) { const wm = /^p0[567]$/.test(f.key);\n"
+        "  f.discs[d].motions = f.discs[d].motions.filter(m => !(m[3] && m[3].h) || (m[3].h.split('.')[1] >= 50) === wm);\n"
+        "  for (const m of f.discs[d].motions) {\n"
+        "  if (m[3] && m[3].sec) m[3].sec = m[3].sec.replace('Held by', 'Held or hit by');\n"
+        "  const h = m[3] && m[3].h && m[3].h.split('.'), n = h && (HNM[d] || {})[h[0]], x = n && n[h[1] >= 50 ? h[1] - 50 : h[1]];\n"
+        "  if (x && !m[2]) { m[2] = x[0]; m[4] = x[1]; } } }\n")
+    put(".row .t.un{", ".row .t.rd,.mtitle b.rd{color:var(--dim)}\n.row .t:not(.un){white-space:normal}\n.row .t.un{")
+    put("""<span class="t${nm ? '' : ' un'}">""", """<span class="t${nm ? (m[4] ? ' rd' : '') : ' un'}"${nm ? ` title="${esc(nm)}"` : ''}>""")
+    head = """<b class="${nm ? '' : 'un'}">"""
+    if page.count(head) != 2:
+        raise SystemExit('--creature-names: the template changed, motion title')
+    page = page.replace(head, """<b class="${nm ? (m[4] ? 'rd' : '') : 'un'}">""")
+    put('<span>Ids, frames, models, motions.</span>', '<span>Ids, frames, models, motions. Creature names and names under Held or hit by, where not shown dim.</span>')
+    if '--page-only' not in sys.argv:   # the full build gives NPCs their base set too
+        put("NPC list only.", "NPC list and the shared walking set.")
+    put('Survivor motion names (outbreak-research). Creature motions go by id. Game speed', 'Survivor motion names (outbreak-research). Game speed')
+    put('      <div><i class="mk sn">Seen</i>', '      <div><i class="pd"></i><span class="lbl">Dim name</span><span>Read from the movement, attack or outcome.</span></div>\n'
+        '      <div><i class="mk sn">Seen</i>')
+    return page
+
+
+PHONE_CSS = """/* phone-width card (build_motion_lab.py --phone-embed): name, figure, play bar, then two tabs over one panel */
+html.emb.ph .lab{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.9fr) auto auto minmax(124px,1fr);height:100%}
+html.emb.ph .stage{display:contents}
+html.emb.ph .top,html.emb.ph .who,html.emb.ph .mots h3{display:none}
+html.emb.ph .view{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+html.emb.ph .view canvas{position:relative;inset:auto;grid-area:2/1;width:100%;height:100%;min-height:0;touch-action:pan-y}
+html.emb.ph .mtitle{position:static;grid-area:1/1;max-width:none;padding:8px 12px 6px;border-bottom:1px solid var(--grid)}
+html.emb.ph .mtitle span{margin-top:3px}
+html.emb.ph .mtitle [data-v]{padding:9px 10px;margin:-9px -4px}
+html.emb.ph .btn.reset{right:10px;bottom:8px}
+html.emb.ph .btn.full{top:auto;right:auto;left:10px;bottom:8px}
+html.emb.ph .btn.reset,html.emb.ph .btn.full{min-height:36px;display:inline-flex;align-items:center}
+html.emb.ph .deck{display:block;padding:6px 10px}
+html.emb.ph .tp{gap:4px 6px}
+html.emb.ph .tp input[type=range]{order:-1;flex:1 0 100%;height:22px;margin:0}
+html.emb.ph .tp .btn{min-height:36px}
+html.emb.ph .btn.play{min-width:64px}
+html.emb.ph .tp .fr{min-width:0;margin-left:auto;white-space:nowrap}
+.ptabs{display:flex;background:var(--panel);border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.ptabs button{flex:1;min-height:38px;background:none;border:0;border-right:1px solid var(--rule);color:var(--dim);cursor:pointer;
+  font:700 11px var(--mono);letter-spacing:.1em;text-transform:uppercase}
+.ptabs button span{font-weight:500;margin-left:6px}
+.ptabs button:last-child{border-right:0}
+.ptabs button[aria-selected=true]{color:var(--hi);background:var(--panel2);box-shadow:inset 0 -2px 0 var(--amber)}
+.ptabs button:focus-visible{outline:2px solid var(--teal);outline-offset:-2px}
+html.emb.ph .mots{border:0;max-height:none;min-height:0;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+html.emb.ph .filter{margin:6px 10px}
+html.emb.ph .filter input{font-size:16px}   /* 16: iOS zooms the page into anything smaller */
+html.emb.ph .row{padding:9px 12px 8px}
+html.emb.ph .row .t{white-space:normal}
+.pset{background:var(--panel);overflow-y:auto;min-height:0;padding:10px 12px;display:grid;gap:10px;align-content:start}
+.pset .ttl{font:500 11px var(--mono);letter-spacing:.08em;color:var(--dim);text-transform:uppercase}
+.pset .top2,.pset .mdl,.pset .zrow:not([hidden]),.pset .opts>div{display:grid;grid-template-columns:52px minmax(0,1fr);gap:6px;align-items:start}
+.pset .lbl{padding-top:10px;color:var(--dim)}
+.pset .parts{position:static;flex-wrap:wrap;padding-top:6px}
+.pset .mdl .zrow{grid-column:1/-1}
+.pset .opts{display:grid;gap:10px}
+html.emb.ph .pset .chip{padding:8px 10px}
+.pset select{max-width:100%;min-height:36px;font-size:16px}
+.pset[hidden],html.emb.ph .mots[hidden]{display:none}
+"""
+PHONE_JS = """// phone-width card (build_motion_lab.py --phone-embed): the settings move into a panel under the figure, and back when the frame widens
+if (EMB) { const mq = matchMedia('(max-width:600px)'), lab = document.querySelector('.lab'), mots = document.querySelector('.mots'), $q = s => document.querySelector(s);
+  const tabs = document.createElement('div'), set = document.createElement('div'), home = [], disc = document.createElement('div'), prt = document.createElement('div');
+  tabs.className = 'ptabs'; tabs.setAttribute('role', 'tablist'); set.className = 'pset'; set.id = 'pset'; mots.id = 'pmots'; disc.className = 'top2'; disc.innerHTML = '<span class="lbl">Disc</span>'; prt.className = 'top2'; prt.innerHTML = '<span class="lbl">Moves</span>';
+  tabs.innerHTML = '<button role="tab" id="pt0" aria-controls="pmots">Motions<span></span></button><button role="tab" id="pt1" aria-controls="pset">Settings</button>';
+  const pick = k => { mots.hidden = k !== 0; set.hidden = k !== 1; [...tabs.children].forEach((b, i) => b.setAttribute('aria-selected', i === k)); };
+  tabs.onclick = e => { const i = [...tabs.children].indexOf(e.target.closest('button')); if (i >= 0) pick(i); };
+  const count = () => tabs.querySelector('span').textContent = $('mc').textContent, bin = () => { if (mq.matches) $('mt').querySelectorAll('span').forEach(s => s.childNodes.forEach(n => { if (n.nodeType === 3) n.data = n.data.replace(/ · [^·]+\\.BIN\\s*$/i, ''); })); };
+  new MutationObserver(count).observe($('mc'), { childList: true, characterData: true, subtree: true }); new MutationObserver(bin).observe($('mt'), { childList: true });
+  const lay = () => { const on = mq.matches; if (on === document.documentElement.classList.contains('ph')) return;
+    document.documentElement.classList.toggle('ph', on);
+    if (on) { for (const [el, to] of [[$q('.who .ttl'), set], [$('disc'), disc], [$q('.who .mdl'), set], [$q('.deck .opts'), set], [$('parts'), prt]]) { home.push([el, el.parentNode, el.nextSibling]); to.appendChild(el); }
+      set.insertBefore(disc, set.children[1]); set.appendChild(prt); count(); bin(); lab.insertBefore(tabs, mots); lab.appendChild(set); pick(0); }
+    else { while (home.length) { const [el, p, n] = home.pop(); p.insertBefore(el, n); } tabs.remove(); set.remove(); mots.hidden = false; if (IDX && ST.fig) renderMotion(); }
+    dirty = true; };
+  mq.addEventListener('change', lay); lay();
+  cv.addEventListener('pointercancel', () => drag = null); }   // a vertical swipe scrolls the page, not the figure
+"""
+
+
+def with_phone_embed(page):
+    """--phone-embed: room for the figure when a manual card is phone-width."""
+    for a, b in (('</style></head><body>', PHONE_CSS + '</style></head><body>'),
+                 ('if (IDX) { fromHash(); requestAnimationFrame(loop); }', PHONE_JS + 'if (IDX) { fromHash(); requestAnimationFrame(loop); }')):
+        if page.count(a) != 1:
+            raise SystemExit(f'--phone-embed: the template changed, {page.count(a)} matches for {a!r}')
+        page = page.replace(a, b)
+    return page
+
+
 def write_page():
     """The viewer page alone: the template with its version, build stamp and rights notice."""
     sys.path.insert(0, str(ROOT / '_scripts'))
     from refman.common import RIGHTS, CREDITS_URL
-    out = LAB / f'motion-lab-v{VER}.html'
-    out.write_text(TEMPLATE.replace('__VER__', VER).replace('__BUILD__', str(int(time.time())))
+    out = DATA.parent / f'motion-lab-v{VER}.html'
+    page = with_creature_names(TEMPLATE) if '--creature-names' in sys.argv else TEMPLATE
+    if '--phone-embed' in sys.argv:
+        page = with_phone_embed(page)
+    out.write_text(page.replace('__VER__', VER).replace('__BUILD__', str(int(time.time())))
                    .replace('__RIGHTS__', RIGHTS).replace('__CREDITS__', CREDITS_URL), encoding='utf-8', newline='\n')
     return out
 
 
 if __name__ == '__main__':
     if '--page-only' in sys.argv:      # page-only change: ./data stays as built (and split, and started)
-        print(write_page().relative_to(ROOT))
+        print(shown(write_page()))
     else:
         main()
         print('  next: split_motion_lab_blocks.py, then build_motion_lab_starters.py (the full lab pipeline)')
