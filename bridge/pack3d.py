@@ -9,8 +9,9 @@ the player's own disc into a cache:
     %LOCALAPPDATA%/Outbreak Field Guide/3d-pack/
         pack/        what /wiremap/ serves (the same files build_wire_map.py writes to _reference/collision/pack)
         work/        the extractors' workspace (OB_ROOT); its big intermediates are deleted after the build
-        stamp.json   {stamp, isos}: the code stamp and the ISOs it was built from. A bridge update changes the stamp
-                     and the pack rebuilds on the next start; so does pointing it at another ISO.
+        stamp.json   {stamp, isos}: the code stamp and the ISOs it was built from. A bridge update that changes the
+                     stamp rebuilds the pack on the next start, unless pack3d-same.json lists the old stamp as proved
+                     to give the same map (same_map()); so does pointing it at another ISO.
         status.json  the build's progress, written by the child process, read by the banner and /wiremap/status.json
         isos.json    the ISO paths the player picked, remembered
 
@@ -51,6 +52,8 @@ SCRIPTS = REPO / "_scripts"
 # The public repo has no extracted_data/: it carries the trimmed tables already zipped, beside this file
 # (build_public_repo.py writes it from table_bytes()), and reads them from there.
 SHIPPED = HERE / "pack3d-tables.zip"
+# Older stamps whose map is proved to be the same as today's (W97, 12/27): prove_same_map.py writes it, same_map() reads it.
+SAME = (MEI if FROZEN else HERE) / "pack3d-same.json"
 
 # SYSTEM.CNF BOOT2 serial -> (file, region). Read off our discs, 12/09.
 SERIALS = {
@@ -382,20 +385,39 @@ def choose(found: list[dict]) -> dict:
 
 
 # ── the code stamp: a bridge update rebuilds the pack
+#
+# The stamp counts everything that could change the map, so nothing that matters is missed: a changed builder file
+# always gives a new one. Whether the map itself changed is not guessed from the code. _scripts/prove_same_map.py
+# builds both versions from the discs, compares every file, and only then lists the old stamp in pack3d-same.json,
+# beside the stamp it was proved for. Any later edit gives another stamp, the list no longer applies, and players
+# rebuild until it is proved again (12/27: v0.16.1 had to ship an old build_motion_lab.py to avoid a rebuild).
 
 def stamp() -> str:
     """sha1 of the chain's code and tables. Frozen: package.py wrote it beside the bundled modules."""
     f = MEI / "pack3d-stamp.txt"
     if FROZEN and f.is_file():
         return f.read_text(encoding="utf-8").strip()
-    h = hashlib.sha1((HERE / "pack3d.py").read_bytes())   # this file's build steps count too
+    code = lambda p: p.read_bytes().replace(b"\r\n", b"\n")     # GitHub's checkout ends lines differently (12/27)
+    h = hashlib.sha1(code(HERE / "pack3d.py"))            # this file's build steps count too
     for m in MODULES:
         p = SCRIPTS / f"{m}.py"
         if p.is_file():
-            h.update(p.read_bytes())
+            h.update(code(p))
     for rel in tables():                                   # the trimmed tables, so both repo layouts stamp alike
         h.update(rel.encode() + table_bytes(rel))
     return h.hexdigest()[:16]
+
+
+def same_map(old: str | None) -> bool:
+    """Does a pack with this stamp hold the map this version would build? Its own stamp, or one proved the same."""
+    now = stamp()
+    if old == now:
+        return True
+    try:
+        d = json.loads(SAME.read_text(encoding="utf-8"))
+        return bool(old) and d["stamp"] == now and old in d["same"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False                                     # no list, or a broken one: rebuild
 
 
 def tables() -> list[str]:
@@ -418,6 +440,8 @@ def table_bytes(rel: str) -> bytes:
         d = {"scenarios": {s: {"modes": {m: [{"enemies": [{k: e[k] for k in ("type", "prop") if k in e}
                                                          for e in st.get("enemies", [])]} for st in mode]
                                          for m, mode in (v.get("modes") or {}).items()}} for s, v in d["scenarios"].items()}}
+    elif rel == "_reference/bestiary/bestiary-entries.json":          # creature_names(): no attack text (12/27)
+        d = {"entries": [{k: e[k] for k in ("name", "match") if k in e} for e in json.loads(b)["entries"]]}
     elif rel == "extracted_data/room-cameras-nav.json":                # cams_nav()
         d = json.loads(b)
         d = {"scenarios": {s: {n: {"room": r["room"], "variant": r["variant"],
@@ -532,7 +556,7 @@ def child_main(argv: list[str]) -> int:
     want = {"stamp": stamp(), "isos": {str(n): {k: isos[n].get(k) for k in ("path", "size", "mtime", "serial")} for n in isos}}
     try:
         old = json.loads((cache / "stamp.json").read_text(encoding="utf-8")) if (cache / "stamp.json").is_file() else {}
-        if old.get("stamp") != want["stamp"] or old.get("isos") != want["isos"] or not (pack / "index.js").is_file():
+        if not same_map(old.get("stamp")) or old.get("isos") != want["isos"] or not (pack / "index.js").is_file():
             core(cache, work, pack, st)
             (cache / "stamp.json").write_text(json.dumps(want, indent=1), encoding="utf-8")
         st.put(state="ready", phase="rooms", step="", pct=100)

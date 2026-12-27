@@ -835,6 +835,16 @@ class VirusEstimator:
     # 80652), and the down tick (x60) ran all that time. With the fix, once a cure is counted while the down
     # bit is set, that bit is ignored until it clears; a new down after that counts again.
     REVIVE_FIX = "revive"
+    # Two cures within CURE_AGAIN frames (W97, the user's yes 2026-12-27). ON; OUTBREAK_LONGER_CURE=0 turns it off.
+    # One use can show in up to four ways, at different polls: the item leaves the bag, the game records its id,
+    # the health rises, a cure-arm bit is set. So a second sign within 3 seconds of a counted cure is taken for the
+    # same use and dropped. That also dropped a real second cure: 12/05 Decisions, Cindy used a Blue Herb (30 s),
+    # then an Anti Virus (L) (180 s) under 3 seconds later, and only the herb counted (11.4 points too high after).
+    # With the fix a LONGER one still counts. The pause becomes the longer of the two, never the sum, which is what
+    # the game's timers do; and if both were one use after all, its real length is the longer sign. An equal or
+    # shorter one is dropped as before. _docs/audits/two-cures-2026-12-26.md.
+    LONGER_CURE = os.environ.get("OUTBREAK_LONGER_CURE") != "0"
+    CURE_AGAIN = 90
     ARM = {0x08: 90, 0x10: 180, 0x20: 30}
     POISON = 0x01
     # item type -> seconds the gauge stands still after using it (312, Daylight, is absent: none)
@@ -1024,6 +1034,7 @@ class VirusEstimator:
         self.item = {}          # slot -> id of the last item used on them, as the game records it
         self.loc = None         # the local player's last reading, for _watch_local
         self.cured = {}         # slot -> frame a cure was last counted, so one use is not counted twice
+        self.cured_for = {}     # slot -> seconds that cure was counted for (LONGER_CURE)
         self.band = {}          # slot -> band index last seen
         self.room = {}          # slot -> room last seen, for door loads
         self.load = {}          # slot -> frames of a teammate's own door load still to be skipped
@@ -1409,8 +1420,10 @@ class VirusEstimator:
                 seen, why = self._cure_seen(p, raw, frames)
                 if seen > secs:
                     secs, how = seen, why
-            if secs and frames - self.cured.get(slot, -999) > 90:
+            if secs and (frames - self.cured.get(slot, -999) > self.CURE_AGAIN
+                         or self.LONGER_CURE and secs > self.cured_for.get(slot, 0)):
                 self.cured[slot] = frames
+                self.cured_for[slot] = secs
                 self.calm[slot] = max(self.calm.get(slot, 0), secs * 30)
                 self._log(snap, "cure", p, seconds=secs, how=how, raw=raw)
                 if raw is not None and raw["down"] and self.REVIVE_FIX in self.fixes:

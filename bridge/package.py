@@ -186,7 +186,8 @@ def main() -> int:
         three_d = ["--paths", str(scripts), "--hidden-import", "pack3d",
                    *[x for m in pack3d.MODULES for x in ("--hidden-import", m)],
                    "--add-data", f"{tz};.", "--add-data", f"{st};.",
-                   "--add-data", f"{HERE / 'pack3d-tables.txt'};."]
+                   "--add-data", f"{HERE / 'pack3d-tables.txt'};.",
+                   *(["--add-data", f"{pack3d.SAME};."] if pack3d.SAME.is_file() else [])]
         print(f"  3D map builder            {len(pack3d.MODULES)} modules, tables {n / 1e3:.0f} KB, stamp {st.read_text()}")
     else:
         print("  3D map builder            left out" + ("" if args.no_3d else " (no _scripts/ here)"))

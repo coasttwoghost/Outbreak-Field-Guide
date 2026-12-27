@@ -246,6 +246,61 @@ def switch_tests() -> list:
     return out
 
 
+def cure_tests() -> list:
+    """[(name, got, wanted)] for OUTBREAK_LONGER_CURE (W97, 12/27): two cures close together, on a made-up teammate.
+
+    got is (cures counted, frames of pause left at frame 900)."""
+    import bridge
+    V = bridge.VirusEstimator
+    HERB, HERB2, SPRAY, LARGE = 300, 301, 316, 317             # 30, 30, 90 and 180 s
+
+    def play(on, bag, uses=(), arm=(), heal=()):
+        """uses: (frame, item type) leaves the bag. arm: (frame, bit) his record's cure-arm bits. heal: frames his health rises."""
+        est, log = V(), []
+        est.ram = type("NoRam", (), {"read": lambda *a: None, "u8": lambda *a: None})()
+        est._stamp("1222+pause+inv")
+        est.LONGER_CURE = on
+        est._log = lambda snap, what, p, **m: log.append(m.get("seconds")) if what == "cure" else None
+        base = {"state": 1, "akind": 0, "aid": 0, "flags": 0, "item": None, "gas": False, "down": False, "playdead": False, "held": False,
+                "full": False, "daylight": False}
+        now = [0]
+        est._raw = lambda p, snap: dict(base, arm=sum(b for f, b in arm if f <= now[0]))
+        for fr in range(0, 901, 15):
+            now[0] = fr
+            left = list(bag)
+            for f, kind in uses:
+                if f <= fr:
+                    left.remove(kind)
+            inv = [{"id": 5 + i, "type": k, "count": 1} for i, k in enumerate(bag) if k in left]
+            me = {"slot": 1, "name": "Alyssa", "type": "Alyssa", "virus": 10 + fr / 1000, "HP": 2000, "maxHP": 2000, "roomID": 1, "inventory": []}
+            mate = {"slot": 2, "name": "Cindy", "type": "Cindy", "virus": 500 / V.GAUGE["Cindy"][1], "maxHP": 1500, "roomID": 1,
+                    "HP": 500 + 300 * sum(f <= fr for f in heal), "inventory": inv}
+            est.feed({"state": "in-game", "players": [me, mate],
+                      "game": {"frames": fr, "currentFile": 2, "scenario": "hellfire", "difficulty": "very hard"}})
+        return len(log), est.calm.get(2, 0)
+
+    def left(n, secs, f):
+        """n cures counted, the pause being `secs` from frame f on (the poll that sees it is paused already)"""
+        return n, secs * 30 - (900 - f + 15)
+
+    out = [("longer cure: on unless set to 0", V.LONGER_CURE, os.environ.get("OUTBREAK_LONGER_CURE") != "0")]
+    for name, args, off, on in (
+            ("short, then long 2 s later", ([HERB, LARGE], [(600, HERB), (660, LARGE)]), left(1, 30, 600), left(2, 180, 660)),
+            ("long, then short 2 s later", ([HERB, LARGE], [(600, LARGE), (660, HERB)]), left(1, 180, 600), left(1, 180, 600)),
+            ("30 s, 90 s, 180 s within 3 s", ([HERB, SPRAY, LARGE], [(600, HERB), (630, SPRAY), (660, LARGE)]), left(1, 30, 600), left(3, 180, 660)),
+            ("two equal ones 2 s apart", ([HERB, HERB2], [(600, HERB), (660, HERB2)]), left(1, 30, 600), left(1, 30, 600)),
+            ("a second one at exactly 3 s", ([HERB, HERB2], [(600, HERB), (690, HERB2)]), left(1, 30, 600), left(1, 30, 600)),
+            ("a second one just over 3 s later", ([HERB, HERB2], [(600, HERB), (705, HERB2)]), left(2, 30, 705), left(2, 30, 705)),
+            ("a longer one just over 3 s later", ([HERB, LARGE], [(600, HERB), (705, LARGE)]), left(2, 180, 705), left(2, 180, 705)),
+            ("one use seen twice: bag, then his record", ([LARGE], [(600, LARGE)], [(630, 0x10)]), left(1, 180, 600), left(1, 180, 600)),
+            ("one use seen twice: his record, then the bag", ([LARGE], [(630, LARGE)], [(600, 0x10)]), left(1, 180, 600), left(1, 180, 600)),
+            ("one use seen twice: health first, then the bag", ([HERB], [(630, HERB)], [], [600]), left(1, 30, 600), left(1, 30, 600)),
+            ("one use, short sign first, then its real length", ([LARGE], [(630, LARGE)], [], [600]), left(1, 30, 600), left(2, 180, 630))):
+        for switch, want in ((False, off), (True, on)):
+            out.append((f"longer cure {'on' if switch else 'off'}: {name}", play(switch, *args), want))
+    return out
+
+
 def selftest() -> int:
     """Decode a hand-built File 2 memory image and check every field lands.
 
@@ -347,7 +402,7 @@ def selftest() -> int:
     got16 = (n16[12], n16[13], n16b[12], n8[12], [n16[i] == n8[i] for i in (3, 9, 11)])
     if got16 != (256, 0, 260, 4, [True] * 3):
         bad.append(("16-bit number", got16, None))
-    switches = switch_tests()
+    switches = switch_tests() + cure_tests()
     bad += [(name, got, exp) for name, got, exp in switches if got != exp]
     r.put(0x23DFD3, "<B", 0)
     if game_reader.GameReader(r).snap()["state"] != "not-outbreak":

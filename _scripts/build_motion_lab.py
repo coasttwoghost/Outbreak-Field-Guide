@@ -497,6 +497,15 @@ def with_creature_names(page):
                 for disc in map(str, r['applies']):
                     tab[disc].setdefault(f'e{int(t):02d}', {})[mid] = [r['name']] + ([] if r['grade'] == 'code' else [1])
 
+    def shown_name(n):          # reader wording only, the data files keep theirs
+        n = re.sub(r'^(.+), 1st hit \+ \1, 2nd hit$', r'\1, 1st + 2nd hit', n, flags=re.I)
+        return re.sub(r', part of(?=$| \+|,)', ' (part)', n.replace('Attack, unnamed', 'Attack'))
+    for by_disc in (tab, held):
+        for figs in by_disc.values():
+            for ids in figs.values():
+                for x in ids.values():
+                    x[0] = shown_name(x[0])
+
     def put(a, b):
         nonlocal page
         if page.count(a) != 1:
@@ -522,11 +531,15 @@ def with_creature_names(page):
     if page.count(head) != 2:
         raise SystemExit('--creature-names: the template changed, motion title')
     page = page.replace(head, """<b class="${nm ? (m[4] ? 'rd' : '') : 'un'}">""")
-    put('<span>Ids, frames, models, motions.</span>', '<span>Ids, frames, models, motions. Creature names and names under Held or hit by, where not shown dim.</span>')
+    # phone width: the longer legend took its room from the motion list (164 -> 109 px at 375x812), so the list gets its own height
+    put("  html:not(.emb) .stage{order:-1}\n", "  html:not(.emb) .stage{order:-1}\n  html:not(.emb) .mots{max-height:none}\n  html:not(.emb) .list{max-height:34vh}\n"
+        "  .parts{flex-wrap:wrap;right:130px}\n")   # the Queen Leech's 11 part chips ran the page to 511 px wide
+    put('<span>Ids, frames, models, motions.</span>', '<span>Ids, frames, models, motions. Bright names on creatures and in "Held or hit by" lists.</span>')
     if '--page-only' not in sys.argv:   # the full build gives NPCs their base set too
         put("NPC list only.", "NPC list and the shared walking set.")
     put('Survivor motion names (outbreak-research). Creature motions go by id. Game speed', 'Survivor motion names (outbreak-research). Game speed')
-    put('      <div><i class="mk sn">Seen</i>', '      <div><i class="pd"></i><span class="lbl">Dim name</span><span>Read from the movement, attack or outcome.</span></div>\n'
+    put('      <div><i class="mk sn">Seen</i>', '      <div><i class="pd"></i><span class="lbl">Dim name</span><span>Name worked out from the movement, attack or result.</span></div>\n'
+        '      <div><i class="pd"></i><span class="lbl">(part)</span><span>One stage of an attack.</span></div>\n'
         '      <div><i class="mk sn">Seen</i>')
     return page
 
