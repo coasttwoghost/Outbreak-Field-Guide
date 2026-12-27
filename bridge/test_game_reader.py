@@ -24,6 +24,7 @@ import argparse
 import base64
 import gzip
 import json
+import os
 import sys
 import zlib
 from pathlib import Path
@@ -161,6 +162,90 @@ class FakeRam:
         return int.from_bytes(self.mem[a:a + 4], "little")
 
 
+def switch_tests() -> list:
+    """[(name, got, wanted)] for W91 and W92's switches, on unless set to 0 (12/26)."""
+    import bridge
+    names = ("F1_PATTERN", "HERB_CASE", "FOURTH_HELD")
+    was = [getattr(game_reader, k) for k in names]
+    out = [("switches on unless set to 0", was, [os.environ.get("OUTBREAK_" + k) != "0" for k in names])]
+    game_reader.FOURTH_HELD = False
+    try:
+        # OUTBREAK_F1_PATTERN: File 1 only, in our reader and over the DLL's snapshot
+        for file in (1, 2):
+            L, r = game_reader.LAYOUT[file], FakeRam()
+            r.put(L["itemrandom"], "<B", 2)
+            r.put(game_reader.F1_PATTERN_ADDR, "<B", 1)
+            for on in (False, True):
+                game_reader.F1_PATTERN = on
+                want = 1 if on and file == 1 else 2
+                out.append((f"File {file} pattern, switch {on}", game_reader.GameReader(r)._game(file, L)["itemrandom"], want))
+                dll = {"game": {"currentFile": file, "itemrandom": 2}}
+                bridge.fix_f1_pattern(dll, r)
+                out.append((f"File {file} pattern over the DLL, switch {on}", dll["game"]["itemrandom"], want))
+                d = game_reader.diff({"game": {"currentFile": file, "itemrandom": 2}}, {"game": {"currentFile": file, "itemrandom": 1}})
+                out.append((f"File {file} shadow compare, switch {on}", len(d), 0 if on and file == 1 else 1))
+        for snap in ({"game": None}, {}, {"game": {"currentFile": 1}}):
+            before = json.dumps(snap)
+            bridge.fix_f1_pattern(snap, r)
+            out.append((f"nothing to fix in {before}", json.dumps(snap), before))
+        # OUTBREAK_HERB_CASE: greens in places 1, 6 and 9 (one used up), one blue, a red place
+        # left pointing at a Revolver, one mixed; Cindy only
+        for file in (1, 2):
+            L, r = game_reader.LAYOUT[file], FakeRam()
+            P, herbs = L["p"], {1: (300, 1), 2: (300, 1), 3: (300, 0), 4: (301, 1), 5: (304, 1), 6: (7, 5)}
+            for i in range(1, 11):
+                kind, count = herbs.get(i, (0, 0))
+                r.put(L["pickups"] + (i - 1) * 60 + 6, "<H", kind)
+                r.put(L["pickups"] + (i - 1) * 60 + 36, "<H", count)
+            for seat, who in enumerate(("Cindy", "Yoko")):
+                b = L["player"] + seat * L["pstride"]
+                r.put(b, "<B", 1)
+                r.put(b + 1, "<B", 1)
+                r.put(b + P["ctype"], "<B", game_reader.CHARACTERS.index(who))
+                for at, i in ((5, 1), (10, 2), (13, 3), (15, 4), (23, 6), (32, 5)):
+                    r.put(b + P["inventory"] + at, "<B", i)
+            for on in (False, True):
+                game_reader.HERB_CASE = on
+                rd = game_reader.GameReader(r)
+                cells = [[(c["id"], c["type"], c["count"]) for c in p["specialInventory"]] for p in rd._players(file, L, rd._pickups(L))]
+                first4 = [(1, 300, 1), (-1, 0, 0), (-1, 0, 0)]       # three, not four: the read ends a byte short of the last
+                out.append((f"File {file} Cindy's case, switch {on}", cells[0],
+                            [(1, 300, 2), (4, 301, 1), (-1, 0, 0), (5, 304, 1)] if on else first4))
+                out.append((f"File {file} Yoko's knapsack, switch {on}", cells[1], first4))
+        # OUTBREAK_FOURTH_HELD: four things held, on both files, beside each setting of the herb switch
+        held = {"Yoko": (412, (300, 254, 309, 316)), "David": (406, (407, 408, 409, 410)), "Alyssa": (411, (414, 415, 416, 417)), "Cindy": (413, (300, 300, 300, 300))}
+        for file in (1, 2):
+            L, r, item = game_reader.LAYOUT[file], FakeRam(), 0
+            P, want = L["p"], {}
+            for seat, (who, (own, kinds)) in enumerate(held.items()):
+                b = L["player"] + seat * L["pstride"]
+                r.put(b, "<B", 1)
+                r.put(b + 1, "<B", 1)
+                r.put(b + P["ctype"], "<B", game_reader.CHARACTERS.index(who))
+                for at, kind in enumerate((own, *kinds)):
+                    item += 1
+                    r.put(L["pickups"] + (item - 1) * 60 + 6, "<H", kind)
+                    r.put(L["pickups"] + (item - 1) * 60 + 36, "<H", 1)
+                    r.put(b + P["inventory"] + 4 + at, "<B", item)
+                want[who] = own, [(item - 3 + k, kinds[k]) for k in range(4)]
+            for fourth in (False, True):
+                for herb in (False, True):
+                    game_reader.FOURTH_HELD, game_reader.HERB_CASE = fourth, herb
+                    rd = game_reader.GameReader(r)
+                    for p in rd._players(file, L, rd._pickups(L)):
+                        own, cells = want[p["name"]]
+                        cells = cells if fourth else cells[:3]
+                        if p["name"] == "Cindy" and herb:        # four greens in one cell, whatever the other switch says
+                            cells = [cells[0], (-1, 0), (-1, 0), (-1, 0)]
+                            out.append((f"File {file} greens held, fourth {fourth}", p["specialInventory"][0]["count"], 4))
+                        out.append((f"File {file} {p['name']}, fourth {fourth}, herb case {herb}",
+                                    (p["specialItem"]["type"], [(c["id"], c["type"]) for c in p["specialInventory"]]), (own, cells)))
+    finally:
+        for k, v in zip(names, was):
+            setattr(game_reader, k, v)
+    return out
+
+
 def selftest() -> int:
     """Decode a hand-built File 2 memory image and check every field lands.
 
@@ -262,10 +347,13 @@ def selftest() -> int:
     got16 = (n16[12], n16[13], n16b[12], n8[12], [n16[i] == n8[i] for i in (3, 9, 11)])
     if got16 != (256, 0, 260, 4, [True] * 3):
         bad.append(("16-bit number", got16, None))
+    switches = switch_tests()
+    bad += [(name, got, exp) for name, got, exp in switches if got != exp]
     r.put(0x23DFD3, "<B", 0)
     if game_reader.GameReader(r).snap()["state"] != "not-outbreak":
         bad.append(("not-outbreak", None, None))
-    print(f"  selftest: {len(want) + 2 - len(bad)}/{len(want) + 2} {'ok' if not bad else bad}")
+    n = len(want) + 2 + len(switches)
+    print(f"  selftest: {n - len(bad)}/{n} {'ok' if not bad else bad}")
     return 1 if bad else 0
 
 

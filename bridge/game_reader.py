@@ -198,6 +198,21 @@ def is_item(it: dict) -> bool:
 
 # OUTBREAK_ITEM_NUM16=1: read an item's spawn number as the 16 bits the game keeps. Off by default (12/23).
 ITEM_NUM16 = os.environ.get("OUTBREAK_ITEM_NUM16") == "1"
+# Three fixes, on since 12/26 (the user's yes to W91 and W92). Each goes off with its variable set to 0.
+# OUTBREAK_F1_PATTERN: read File 1's item pattern where the game keeps it.
+# LAYOUT's itemrandom for File 1 is the tracker's address, a slot counter that reads 2 (P3) in every recorded run. The roll
+# itself, seed & 3, is stored at 0x23BB28 (DISC GAME.BIN 0x5BA6B4). _scripts/check_file1_pattern_1225.py
+F1_PATTERN = os.environ.get("OUTBREAK_F1_PATTERN") != "0"
+F1_PATTERN_ADDR = 0x23BB28
+# OUTBREAK_HERB_CASE: send Cindy's herb case as the tracker does, four cells (green, blue, red, mixed) with the number held.
+# Without it only her first four greens are sent.
+HERB_CASE = os.environ.get("OUTBREAK_HERB_CASE") != "0"
+# OUTBREAK_FOURTH_HELD: read the player record one byte further, so the fourth thing a personal item holds is sent too (Yoko's
+# knapsack, David's tools, Alyssa's picks; Cindy's first four greens). Without it the record
+# ends at the third and the list has three cells, not the tracker's four. _scripts/check_fourth_held_1225.py
+FOURTH_HELD = os.environ.get("OUTBREAK_FOURTH_HELD") != "0"
+HERBS = frozenset((*range(300, 309), 313))            # the item kinds with Herb in the name, plain and mixed
+HERB_CELLS = ((5, 9), (14, 9), (23, 9), (32, 1))      # (offset from the bag, places): green, blue, red, mixed
 
 
 class GameReader:
@@ -258,7 +273,7 @@ class GameReader:
             "frames": r.u32(L["frames"]),
             "playernum": r.u8(L["playernum"]),
             "hoststatus": r.u8(L["hoststatus"]),
-            "itemrandom": r.u8(L["itemrandom"]),
+            "itemrandom": r.u8(F1_PATTERN_ADDR if F1_PATTERN and file == 1 else L["itemrandom"]),
             "itemrandom2": r.u8(L["itemrandom2"]),
             "puzzlerandom": r.u8(L["puzzlerandom"]),
         }
@@ -306,9 +321,23 @@ class GameReader:
         it = items[idx - 1]
         return {k: it[k] for k in ("id", "type", "count", "pick", "present")}
 
+    def _herb_case(self, items: list[dict], bag: int) -> list[dict]:
+        """Cindy's case as four cells: green, blue, red, mixed. From the bag: green +5, blue +14, red +23, nine
+        places each, one mixed at +32 (DISC File 2 0x5C6478, 0x5C8838; both files' recordings). A place is a pickup
+        index; a cell is the first herb held there with the number held. A used-up herb (count 0) is not counted, nor is
+        anything that is not a herb: a used herb's record can be handed to the next thing picked up while the case
+        still points at it (11/20 Wild Things, her mixed place on a Revolver; the tracker shows the Revolver).
+        Its own read: the record read in _players stops before the case ends."""
+        b, out = self.ram.read(bag, 33) or bytes(33), []
+        for at, n in HERB_CELLS:
+            held = [it for it in (self._item(items, x) for x in b[at:at + n] if x)
+                    if it["type"] in HERBS and 0 < it["count"] < 0xFFFF]
+            out.append(dict(held[0], count=len(held)) if held else dict(EMPTY_ITEM))
+        return out
+
     def _players(self, file: int, L: dict, items: list[dict]) -> list[dict]:
         r, P = self.ram, L["p"]
-        size = max(max(P.values()) + 8, MOTION_END)
+        size = max(max(P.values()) + 8, MOTION_END, P["inventory"] + 9 if FOURTH_HELD else 0)
         out = []
         for i in range(4):
             b = r.read(L["player"] + i * L["pstride"], size)
@@ -383,9 +412,10 @@ class GameReader:
                 # its list, each an index into the pickups like the inventory's. Recording-confirmed both files:
                 # 12/05 (File 1 Hellfire, DD, File 2 WT, DT), 12/11 and 12/12 nights, against the DLL's specialItem,
                 # 90,000+ time-matched reads, misses only on run-start frames. The list matches the DLL for every
-                # character but Cindy, whose herb case the DLL reports differently (open: which side is right).
+                # character but Cindy, whose case is four cells there and nine places a colour here (settled 12/25: HERB_CASE).
                 "specialItem": self._item(items, b[P["inventory"] + 4]),
-                "specialInventory": [self._item(items, x) for x in b[P["inventory"] + 5:P["inventory"] + 9]],
+                "specialInventory": self._herb_case(items, L["player"] + i * L["pstride"] + P["inventory"]) if HERB_CASE and name == "Cindy" else
+                [self._item(items, x) for x in b[P["inventory"] + 5:P["inventory"] + 9]],
             })
         return out
 
@@ -474,7 +504,7 @@ def diff(dll: dict, ours: dict, path: str = "", out: list | None = None,
     if isinstance(dll, dict) and isinstance(ours, dict):
         for k in dll:
             if k in SKIP or k.startswith("virusEstimate") or (
-                    path == "game" and file == 1 and k in FILE2_GAME):
+                    path == "game" and file == 1 and (k in FILE2_GAME or (F1_PATTERN and k == "itemrandom"))):
                 continue
             if k not in ours:
                 out.append((f"{path}.{k}".lstrip("."), dll[k], "<missing>"))

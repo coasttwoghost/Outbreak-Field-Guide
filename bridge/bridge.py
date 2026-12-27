@@ -2731,6 +2731,18 @@ def fill_players(snap: dict, ours: dict):
         g["flags"] = og["flags"]
 
 
+def fix_f1_pattern(snap: dict, ram):
+    """OUTBREAK_F1_PATTERN: File 1's item pattern onto the DLL's snapshot, from the game's own byte (12/25).
+
+    The DLL reads the same wrong address our reader copied from it, and at home the DLL's snapshot is the one
+    published. Our own reader already sends the right byte when the switch is on (game_reader.F1_PATTERN)."""
+    g = snap.get("game")
+    if game_reader.F1_PATTERN and isinstance(g, dict) and g.get("currentFile") == 1 and g.get("itemrandom") is not None:
+        v = ram.u8(game_reader.F1_PATTERN_ADDR)
+        if v is not None:
+            g["itemrandom"] = v
+
+
 class ShadowLog:
     """Runs our reader beside the DLL and writes down where they disagree.
 
@@ -2878,6 +2890,7 @@ class Poller(threading.Thread):
                         fill_players(snap, ours)
                     except Exception:               # noqa: BLE001 - a comparison must never cost the snapshot
                         pass
+                fix_f1_pattern(snap, virus.ram)
                 # a state that says the emulator went away -> re-init next tick
                 if snap.get("state") in ("no-emulator", "not-outbreak"):
                     inited = False
